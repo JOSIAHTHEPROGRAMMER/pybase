@@ -33,19 +33,19 @@ Rows are stored with a one byte tombstone flag and a four byte length prefix, al
 
 **Query System**
 
-- Column projection - `SELECT name, id FROM ...` or `SELECT *`
-- `SELECT DISTINCT` - removes duplicate rows from the result
-- Column aliases - `SELECT salary AS pay FROM emp`
-- Table aliases - `FROM employees AS e`
-- `ORDER BY` - `ASC` and `DESC` on any column
-- `LIMIT` - cap result set size
-- `GROUP BY` with `HAVING` - group rows and filter groups
-- Aggregate functions - `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`
-- Set operations - `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`
-- Subqueries - in `WHERE` with `IN`, `EXISTS`, `ANY`, `ALL`
-- B-Tree and hash index used automatically for single equality conditions on indexed columns
-- Composite index used automatically when all equality conditions match the indexed columns
-- `EXPLAIN` correctly reports B-Tree index scans, hash index scans, and full table scans
+- Column projection: `SELECT name, id FROM ...` or `SELECT *`
+- `SELECT DISTINCT`: removes duplicate rows from the result
+- Column aliases: `SELECT salary AS pay FROM emp`
+- Table aliases: `FROM employees AS e`
+- `ORDER BY`: `ASC` and `DESC` on any column
+- `LIMIT`: cap result set size
+- `GROUP BY` with `HAVING`: group rows and filter groups
+- Aggregate functions: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`
+- Set operations: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`
+- Subqueries: in `WHERE` with `IN`, `EXISTS`, `ANY`, `ALL`
+- B-Tree and hash indexes used automatically for single equality conditions on indexed columns
+- Composite indexes used automatically when all equality conditions match the indexed columns
+- `EXPLAIN` reports B-Tree index scans, hash index scans, and full table scans
 - Rich WHERE clauses:
   - Comparison: `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`
   - Logical: `AND`, `OR`, `NOT`
@@ -59,116 +59,130 @@ Rows are stored with a one byte tombstone flag and a four byte length prefix, al
 **Transactions**
 
 - `BEGIN`, `COMMIT`, `ROLLBACK`
-- Two-phase commit - validates all operations before applying any (true atomicity)
-- FK constraints validated at commit time
-- Failed commits auto-cancel the transaction - no manual `ROLLBACK` needed
-- `SAVEPOINT name` - create a named restore point inside a transaction
-- `ROLLBACK TO SAVEPOINT name` - undo back to a savepoint without ending the transaction
-- `RELEASE SAVEPOINT name` - discard a savepoint
-- Nested transactions blocked
+- Two-phase commit: validates all operations before applying any (true atomicity)
+- Foreign key constraints validated at commit time
+- Failed commits auto-cancel the transaction
+- `SAVEPOINT name`: create a named restore point inside a transaction
+- `ROLLBACK TO SAVEPOINT name`: undo back to a savepoint without ending the transaction
+- `RELEASE SAVEPOINT name`: discard a savepoint
+- Nested transactions are blocked
 
 **Desktop GUI**
 
 - SQL editor with syntax highlighting and `Ctrl+Enter` to run
 - `Ctrl+/` to toggle line comments on selected lines
-- Run selected text only - highlight a statement and run just that
+- Run selected text only by highlighting a statement and running it
 - Multi-statement execution with comment stripping
-- Query history dropdown - persisted to `data/history.json`
+- Query history dropdown, persisted to `data/history.json`
 - Results table with row numbers and column headers
 - Export query results to CSV
 - Bar, line, pie, scatter, and histogram chart tab via matplotlib
 - Live ER diagram tab with crow's foot notation and FK relationship lines
 - Schema browser with table row counts, column types, and constraint tags (PK, FK, UQ, IDX)
-- Schema browser right click context menu - rename, truncate, compact, and drop a table, or create a B-Tree or hash index on a column
-- Column statistics on double click or via the context menu - count, nulls, min/max/avg for numeric columns, distinct count for others, and a value breakdown for ENUM columns
+- Schema browser context menu for renaming, truncating, compacting, dropping tables, and creating B-Tree or hash indexes
+- Column statistics showing count, nulls, min/max/avg for numeric columns, distinct count for others, and value breakdowns for ENUM columns
 - Click a table in the schema browser to load `SELECT * FROM table_name;` into the editor
-- Non-modal query plan window for `EXPLAIN`, so the plan can stay open alongside the editor
-- Transaction status indicator - green dot when a transaction is active
-- `DROP TABLE` and `DROP DATABASE` confirmation dialogs
-- Error and status messages are selectable and copyable
-- Dark Neon theme - `#0f0f0f` background, `#00e599` accent
+- Non-modal query plan window for `EXPLAIN`
+- Transaction status indicator
+- Confirmation dialogs for `DROP TABLE` and `DROP DATABASE`
+- Selectable and copyable error and status messages
+- Dark Neon theme with `#0f0f0f` background and `#00e599` accent
 
 ---
 
 ## Architecture
 
-```
+```text
 pybase/
+├── .github/
+│   └── workflows/
+│       └── tests.yml
 ├── core/
-│   ├── database.py         # Database registry, table lifecycle, views, custom types, procedures, transaction management
-│   ├── table.py             # Table operations, constraint enforcement, query execution, DDL methods
-│   └── transaction.py       # Two-phase atomic commit, savepoints, BEGIN/COMMIT/ROLLBACK
+│   ├── __init__.py
+│   ├── database.py
+│   ├── table.py
+│   └── transaction.py
 ├── gui/
-│   ├── main.py               # QApplication entry point
-│   ├── main_window.py        # MainWindow, assembles all panels
 │   ├── panels/
-│   │   ├── chart.py          # Bar, line, pie, scatter, histogram charts with NULL handling
-│   │   ├── editor.py         # SQL editor, syntax highlighting, history, run button
-│   │   ├── er_diagram.py     # Live ER diagram with crow's foot FK notation
-│   │   ├── results.py        # Tabbed results panel, CSV export
-│   │   └── schema.py         # Schema browser, context menu, column stats, click-to-query
-│   └── widgets/
-│       ├── column_stats_dialog.py  # Non-modal column statistics window
-│       ├── explain_dialog.py       # Non-modal EXPLAIN query plan window
-│       ├── font.py                 # Monospace font fallback helper
-│       ├── highlighter.py          # SQL syntax highlighter
-│       ├── history.py              # Query history dropdown with persistence
-│       └── status_bar.py           # Transaction status indicator
+│   │   ├── chart.py
+│   │   ├── editor.py
+│   │   ├── er_diagram.py
+│   │   ├── results.py
+│   │   └── schema.py
+│   ├── widgets/
+│   │   ├── column_stats_dialog.py
+│   │   ├── explain_dialog.py
+│   │   ├── font.py
+│   │   ├── highlighter.py
+│   │   ├── history.py
+│   │   └── status_bar.py
+│   ├── main_window.py
+│   └── main.py
 ├── query/
-│   ├── dispatch.py          # Shared statement execution layer used by both the CLI and the GUI
-│   ├── expression.py        # Full expression evaluator - comparisons, logical, arithmetic, bitwise, subqueries
-│   ├── planner.py           # Join planning for INNER, LEFT, RIGHT, FULL OUTER, CROSS, SELF joins
-│   ├── executor.py          # Executes the join plan and produces result rows
-│   ├── sql_parser.py        # Pure SQL parsing layer, no execution or database access
-│   └── utils.py             # Shared query helpers, aggregate detection
+│   ├── __init__.py
+│   ├── dispatch.py
+│   ├── executor.py
+│   ├── expression.py
+│   ├── planner.py
+│   ├── sql_parser.py
+│   └── utils.py
 ├── storage/
-│   ├── btree.py             # B-Tree and BTreeNode data structures
-│   ├── hash_index.py        # Hash index for O(1) equality lookups
-│   ├── index_manager.py     # Owns and manages B-Tree, hash, and composite indexes per table
-│   ├── page.py               # Low-level page abstraction and page layout helpers
-│   ├── pager.py              # Variable length row file read/write with tombstone deletes, compaction, and WAL handling
-│   ├── schema_manager.py     # JSON schema persistence per table
-│   └── serializer.py         # Row serialization to/from variable length binary
+│   ├── __init__.py
+│   ├── btree.py
+│   ├── hash_index.py
+│   ├── index_manager.py
+│   ├── page.py
+│   ├── pager.py
+│   ├── schema_manager.py
+│   └── serializer.py
 ├── tests/
-│   ├── phase_1_test.py       # Comprehensive Phase 1 test suite (64 tests)
-│   ├── phase_2_test.py       # Phase 2 test suite - tombstone deletes, TEXT/BLOB/JSON/XML, compaction
-│   ├── phase_3_test.py       # Phase 3 test suite - ENUM/UUID/smallint/tinyint, composite types, stored procedures
-│   ├── cli_parser_test.py    # SQL parser unit tests, isolated from full database integration
-│   └── gui_test.py           # GUI integration tests using pytest-qt
-└── cli.py                    # Thin REPL loop, delegates parsing and execution to query/sql_parser.py and query/dispatch.py
+│   ├── cli_parser_test.py
+│   ├── gui_test.py
+│   ├── phase_1_test.py
+│   ├── phase_2_test.py
+│   └── phase_3_test.py
+├── __init__.py
+├── .gitignore
+├── cli.py
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+├── LICENSE
+├── README.md
+└── requirements.txt
 ```
 
 **Layer Responsibilities**
 
-| Layer                       | Responsibility                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------- |
-| `cli.py`                    | Read input in a loop, delegate each statement to the dispatch layer                               |
-| `query/sql_parser.py`       | Parse SQL strings into structured data, no database access                                        |
-| `query/dispatch.py`         | Execute a parsed statement against the database, shared by CLI and GUI                            |
-| `core/database.py`          | Own all tables, views, custom types, and procedures; manage transactions; reload state on startup |
-| `core/table.py`             | Validate and execute all row operations, enforce constraints                                      |
-| `core/transaction.py`       | Two-phase atomic commit, buffer operations, savepoints                                            |
-| `query/expression.py`       | Evaluate WHERE expressions including subquery types                                               |
-| `query/planner.py`          | Build join plans for all supported join types                                                     |
-| `query/executor.py`         | Execute join plans and produce result rows                                                        |
-| `storage/page.py`           | Define page-level storage layout and page helpers                                                 |
-| `storage/pager.py`          | Append, tombstone, compact rows on disk, and manage WAL state                                     |
-| `storage/serializer.py`     | Convert rows to variable length binary and back                                                   |
-| `storage/schema_manager.py` | Write and read per-table `.schema` JSON files                                                     |
-| `storage/btree.py`          | Sorted key-value tree with O(log n) search                                                        |
-| `storage/hash_index.py`     | Hash based index with O(1) equality search                                                        |
-| `storage/index_manager.py`  | Create, rebuild, and query B-Tree, hash, and composite indexes                                    |
-| `gui/`                      | PyQt6 desktop interface - editor, results, charts, ER diagram, schema browser                     |
+| Layer | Responsibility |
+|---|---|
+| `cli.py` | Read input in a loop and delegate statements to the shared execution layer |
+| `core/database.py` | Own tables, views, custom types, and procedures; manage transactions and reload state on startup |
+| `core/table.py` | Validate and execute row operations, enforce constraints |
+| `core/transaction.py` | Manage two-phase atomic commits, buffered operations, and savepoints |
+| `query/sql_parser.py` | Parse SQL strings into structured data without database access |
+| `query/dispatch.py` | Execute parsed statements against the database; shared by CLI and GUI |
+| `query/expression.py` | Evaluate WHERE expressions, including comparisons, logical operations, arithmetic, bitwise operations, and subqueries |
+| `query/planner.py` | Build join plans for supported join types |
+| `query/executor.py` | Execute join plans and produce result rows |
+| `query/utils.py` | Provide shared query helpers and aggregate detection |
+| `storage/page.py` | Define page-level storage layout and helpers |
+| `storage/pager.py` | Read and write variable length rows, manage tombstones, compaction, and WAL handling |
+| `storage/serializer.py` | Convert rows to variable length binary data and back |
+| `storage/schema_manager.py` | Persist and load per-table `.schema` JSON files |
+| `storage/btree.py` | Provide B-Tree data structures and sorted key-value lookup |
+| `storage/hash_index.py` | Provide hash-based equality lookup |
+| `storage/index_manager.py` | Create, rebuild, and query B-Tree, hash, and composite indexes |
+| `gui/` | Provide the PyQt6 desktop interface, including the editor, results, charts, ER diagram, schema browser, and supporting widgets |
 
 ---
 
 ## Getting Started
 
-
-### Clone the repository:
+### Clone the repository
 
 ```bash
 git clone https://github.com/JOSIAHTHEPROGRAMMER/pybase.git
+cd pybase
 ```
 
 ### Requirements
@@ -178,28 +192,27 @@ git clone https://github.com/JOSIAHTHEPROGRAMMER/pybase.git
 - matplotlib (charts and ER diagram)
 - pytest, pytest-cov, pytest-qt (tests only)
 
+Install the project dependencies:
+
 ```bash
-pip install PyQt6 matplotlib pytest pytest-cov pytest-qt
+pip install -r requirements.txt
 ```
 
-Run the CLI:
+### Run the CLI
 
 ```bash
-cd pybase
 python cli.py
 ```
 
-Run the GUI:
+### Run the GUI
 
 ```bash
-cd pybase
 python -m gui.main
 ```
 
-Run the tests:
+### Run the tests
 
 ```bash
-cd pybase
 pytest tests/ -v -s
 ```
 
@@ -213,7 +226,43 @@ pytest tests/cli_parser_test.py -v -s
 pytest tests/gui_test.py -v -s
 ```
 
-GUI tests run headless via Qt's offscreen platform plugin, set automatically at the top of `gui_test.py`. If they fail to launch in an unfamiliar environment, run with `QT_QPA_PLATFORM=offscreen` set explicitly.
+GUI tests use Qt's offscreen platform plugin so they can run without opening a visible window. If they fail to launch in an unfamiliar environment, run with the following environment variable:
+
+```bash
+QT_QPA_PLATFORM=offscreen pytest tests/ -v -s
+```
+
+## Continuous Integration
+
+PyBase uses GitHub Actions to run its automated test suite through `.github/workflows/tests.yml`.
+
+The workflow runs on:
+
+- Pushes to `main` and `develop`
+- Pull requests targeting the repository
+
+**Test matrix**
+
+The workflow runs on `ubuntu-latest` across the following Python versions:
+
+- Python 3.10
+- Python 3.11
+- Python 3.12
+- Python 3.13
+- Python 3.14
+
+**Test environment**
+
+- Installs the required system packages for Qt.
+- Installs Python dependencies from `requirements.txt`.
+- Sets `QT_QPA_PLATFORM=offscreen` for headless GUI testing.
+- Runs pytest with coverage enabled for `core`, `query`, and `storage`.
+- Requires at least 60% test coverage for the workflow to pass.
+- Uploads the generated coverage report as a GitHub Actions artifact.
+
+The workflow provides automated checks across supported Python versions and helps prevent changes from reducing test coverage below the configured threshold.
+
+---
 
 ## Supported SQL Syntax
 
@@ -355,30 +404,30 @@ COMMIT;
 
 ## Data Types
 
-| Type                              | Python equivalent                                | Storage size                          |
-| --------------------------------- | ------------------------------------------------ | ------------------------------------- |
-| `int`                             | `int`                                            | 4 bytes signed                        |
-| `bigint`                          | `int`                                            | 8 bytes signed                        |
-| `smallint`                        | `int`                                            | 2 bytes signed                        |
-| `tinyint`                         | `int`                                            | 1 byte signed                         |
-| `float`                           | `float`                                          | 8 bytes IEEE 754 double               |
-| `boolean`                         | `bool`                                           | 1 byte                                |
-| `string`                          | `str`                                            | 256 bytes fixed width                 |
-| `varchar(n)`                      | `str`                                            | n bytes fixed width                   |
-| `char(n)`                         | `str`                                            | n bytes fixed width                   |
-| `enum(v1,v2,...)`                 | `str`, restricted to the list                    | fixed width, sized to longest value   |
-| `uuid`, `uniqueidentifier`        | `str`, standard UUID format                      | 16 bytes                              |
-| `decimal(p,s)`                    | `Decimal`                                        | 8 bytes scaled int64                  |
-| `money`                           | `Decimal`                                        | 8 bytes scaled int64                  |
-| `date`                            | `date`                                           | 4 bytes signed                        |
-| `datetime`                        | `datetime`                                       | 8 bytes signed                        |
-| `timestamp`                       | `datetime`                                       | 8 bytes signed                        |
-| `time`                            | `time`                                           | 4 bytes signed                        |
-| `text`                            | `str`                                            | variable length, 4 byte length prefix |
-| `blob`                            | `bytes`                                          | variable length, 4 byte length prefix |
-| `json`                            | `str`, validated as JSON                         | variable length, 4 byte length prefix |
-| `xml`                             | `str`, validated as XML                          | variable length, 4 byte length prefix |
-| user defined type (`CREATE TYPE`) | `str`, validated field by field against the type | stored as `json`, variable length     |
+| Type | Python equivalent | Storage size |
+|---|---|---|
+| `int` | `int` | 4 bytes signed |
+| `bigint` | `int` | 8 bytes signed |
+| `smallint` | `int` | 2 bytes signed |
+| `tinyint` | `int` | 1 byte signed |
+| `float` | `float` | 8 bytes IEEE 754 double |
+| `boolean` | `bool` | 1 byte |
+| `string` | `str` | 256 bytes fixed width |
+| `varchar(n)` | `str` | n bytes fixed width |
+| `char(n)` | `str` | n bytes fixed width |
+| `enum(v1,v2,...)` | `str`, restricted to the list | Fixed width, sized to longest value |
+| `uuid`, `uniqueidentifier` | `str`, standard UUID format | 16 bytes |
+| `decimal(p,s)` | `Decimal` | 8 bytes scaled int64 |
+| `money` | `Decimal` | 8 bytes scaled int64 |
+| `date` | `date` | 4 bytes signed |
+| `datetime` | `datetime` | 8 bytes signed |
+| `timestamp` | `datetime` | 8 bytes signed |
+| `time` | `time` | 4 bytes signed |
+| `text` | `str` | Variable length, 4 byte length prefix |
+| `blob` | `bytes` | Variable length, 4 byte length prefix |
+| `json` | `str`, validated as JSON | Variable length, 4 byte length prefix |
+| `xml` | `str`, validated as XML | Variable length, 4 byte length prefix |
+| User defined type (`CREATE TYPE`) | `str`, validated field by field against the type | Stored as `json`, variable length |
 
 `BLOB` values are entered in SQL using hex literal syntax, for example `x'48656c6c6f'`. `JSON`, `XML`, and user defined composite type columns are validated for well formed and, for composite types, structurally correct content on insert and update, and rejected with an error if the content does not match. `ENUM` values must exactly match one of the values declared at `CREATE TABLE` time. `UUID` values must be a valid standard UUID string.
 
@@ -390,7 +439,7 @@ Every row on disk has this structure:
 
 - 1 byte tombstone flag, `0x00` for alive and `0xFF` for deleted
 - 4 byte big endian length prefix for the row content
-- the row content itself, produced by the serializer
+- The row content itself, produced by the serializer
 
 Each column inside the row content has a 1 byte null flag followed by its value bytes. Fixed width types like `int` and `boolean` always occupy the same number of bytes. Variable length types like `text`, `blob`, `json`, and `xml` are stored with their own 4 byte length prefix inside the row content, allowing a single row to mix fixed and variable width columns freely. User defined composite types are stored using the same `json` variable length format, with structural validation applied at the `Table` layer rather than the serializer.
 
@@ -400,24 +449,24 @@ Deletes write the tombstone byte in place at the row's stored offset, which is a
 
 ## Constraints
 
-| Constraint              | Behaviour                                                                                              |
-| ----------------------- | ------------------------------------------------------------------------------------------------------ |
-| `PRIMARY KEY`           | UNIQUE + NOT NULL, single column or composite                                                          |
-| `COMPOSITE PRIMARY KEY` | Uniqueness enforced across the combination of columns                                                  |
-| `UNIQUE`                | No duplicate values, single column or composite                                                        |
-| `NOT NULL`              | Rejects NULL on insert and update                                                                      |
-| `DEFAULT`               | Substituted when value is omitted or NULL, quoted values with embedded commas are parsed correctly     |
-| `CHECK`                 | Arbitrary comparison evaluated on insert and update                                                    |
-| `AUTO_INCREMENT`        | Counter persisted to schema, never reused after restart, never advanced on a failed insert             |
-| `FOREIGN KEY`           | Value must exist in referenced table, enforced on insert, update, and commit                           |
-| `ON DELETE CASCADE`     | Child rows deleted automatically when parent is deleted                                                |
-| `ON UPDATE CASCADE`     | Child FK values updated automatically when parent PK changes                                           |
-| `JSON` validity         | Value must parse as well formed JSON                                                                   |
-| `XML` validity          | Value must parse as well formed XML                                                                    |
-| `ENUM` validity         | Value must exactly match one of the declared allowed values                                            |
-| `UUID` validity         | Value must be a valid standard UUID string                                                             |
+| Constraint | Behaviour |
+|---|---|
+| `PRIMARY KEY` | UNIQUE + NOT NULL, single column or composite |
+| `COMPOSITE PRIMARY KEY` | Uniqueness enforced across the combination of columns |
+| `UNIQUE` | No duplicate values, single column or composite |
+| `NOT NULL` | Rejects NULL on insert and update |
+| `DEFAULT` | Substituted when value is omitted or NULL, quoted values with embedded commas are parsed correctly |
+| `CHECK` | Arbitrary comparison evaluated on insert and update |
+| `AUTO_INCREMENT` | Counter persisted to schema, never reused after restart, never advanced on a failed insert |
+| `FOREIGN KEY` | Value must exist in referenced table, enforced on insert, update, and commit |
+| `ON DELETE CASCADE` | Child rows deleted automatically when parent is deleted |
+| `ON UPDATE CASCADE` | Child FK values updated automatically when parent PK changes |
+| `JSON` validity | Value must parse as well formed JSON |
+| `XML` validity | Value must parse as well formed XML |
+| `ENUM` validity | Value must exactly match one of the declared allowed values |
+| `UUID` validity | Value must be a valid standard UUID string |
 | Composite type validity | Value must be a JSON object matching the type's fields and field types exactly, including nested types |
-| Duplicate rows          | Exact duplicate rows always rejected                                                                   |
+| Duplicate rows | Exact duplicate rows always rejected |
 
 ---
 
@@ -425,14 +474,14 @@ Deletes write the tombstone byte in place at the row's stored offset, which is a
 
 Each table produces a data file, a schema file, and a write-ahead log (WAL) in the `data/` directory. Views, user defined types, and stored procedures are persisted database-wide rather than per table. The WAL records pending changes for durability and crash recovery; it is replayed on startup before schemas are loaded.
 
-| File                | Contents                                                                          |
-| ------------------- | --------------------------------------------------------------------------------- |
-| `table_name.db`     | Variable length binary row data with tombstone flags                              |
-| `table_name.schema` | JSON - columns, types, constraints, indexes, foreign keys, auto increment counter |
-| `table_name.wal`    | Append-only log of transactional changes for recovery and replay                  |
-| `views.json`        | JSON - all view definitions, database-wide                                        |
-| `custom_types.json` | JSON - all user defined composite type definitions, database-wide                 |
-| `procedures.json`   | JSON - all stored procedure definitions and parameter lists, database-wide        |
+| File | Contents |
+|---|---|
+| `table_name.db` | Variable length binary row data with tombstone flags |
+| `table_name.schema` | JSON containing columns, types, constraints, indexes, foreign keys, and the auto increment counter |
+| `table_name.wal` | Append-only log of transactional changes for recovery and replay |
+| `views.json` | JSON containing all database-wide view definitions |
+| `custom_types.json` | JSON containing all database-wide user defined composite type definitions |
+| `procedures.json` | JSON containing all database-wide stored procedure definitions and parameter lists |
 
 On startup the database scans `data/` for `.schema` files and reloads all tables automatically, rebuilding B-Tree, hash, and composite indexes and restoring all constraint definitions. Views, custom types, and procedures are reloaded from their respective JSON files. Row byte offsets are rebuilt in memory on load so deletes can target exact row positions without a full file scan. `DROP DATABASE` clears all tables, views, custom types, procedures, and query history, both in memory and on disk.
 
@@ -445,7 +494,7 @@ PyBase uses a two-phase atomic commit model:
 - `BEGIN` starts buffering `INSERT`, `UPDATE`, and `DELETE` operations
 - `COMMIT` runs Phase 1 (validate all operations) then Phase 2 (apply all operations)
 - If Phase 1 finds any violation, nothing is applied and the transaction is auto-cancelled
-- `ROLLBACK` discards the buffer - nothing is written
+- `ROLLBACK` discards the buffer; nothing is written
 - `SAVEPOINT name` creates a named restore point inside the active transaction
 - `ROLLBACK TO SAVEPOINT name` undoes back to that point without ending the transaction
 - `RELEASE SAVEPOINT name` discards a savepoint once it is no longer needed
@@ -469,23 +518,21 @@ PyBase uses a two-phase atomic commit model:
 python -m gui.main
 ```
 
-| Panel          | Description                                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| SQL Editor     | Write and run SQL with syntax highlighting and Ctrl+Enter shortcut                                                     |
-| Query History  | Dropdown of previous queries, persisted across sessions                                                                |
-| Results Table  | Tabbed panel showing query results with row numbers, exportable to CSV                                                 |
-| Chart Tab      | Auto-renders bar, line, pie, scatter, or histogram from SELECT results                                                 |
-| ER Diagram Tab | Live entity-relationship diagram with crow's foot FK notation                                                          |
+| Panel | Description |
+|---|---|
+| SQL Editor | Write and run SQL with syntax highlighting and Ctrl+Enter shortcut |
+| Query History | Dropdown of previous queries, persisted across sessions |
+| Results Table | Tabbed panel showing query results with row numbers, exportable to CSV |
+| Chart Tab | Auto-renders bar, line, pie, scatter, or histogram from SELECT results |
+| ER Diagram Tab | Live entity-relationship diagram with crow's foot FK notation |
 | Schema Browser | All tables, column types, constraint tags, live row counts, right click actions, and column statistics on double click |
-| Query Plan     | Non-modal window showing the `EXPLAIN` output for a query                                                              |
-| Status Bar     | Green indicator when a transaction is active                                                                           |
+| Query Plan | Non-modal window showing the `EXPLAIN` output for a query |
+| Status Bar | Indicator when a transaction is active |
 
 Clicking a table in the schema browser loads `SELECT * FROM table_name;` into the editor. Right clicking a table offers refresh, rename, truncate, compact, and drop, with confirmation dialogs on destructive actions. Right clicking or double clicking a column offers index creation and a column statistics window showing count, null count, min/max/avg for numeric columns, distinct count for other types, and a per-value breakdown for `ENUM` columns.
-
 
 ---
 
 ## Contributing
 
 Interested in contributing? Please read the [Contributing Guide](CONTRIBUTING.md) for development setup, coding standards, testing requirements, and the pull request process.
-

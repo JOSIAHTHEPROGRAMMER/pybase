@@ -7,7 +7,7 @@
 ![GUI](https://img.shields.io/badge/GUI-PyQt6-41CD52?style=flat&logo=qt&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-Binary%20%2B%20JSON-orange?style=flat)
 
-PyBase is a minimal relational database engine built from scratch in Python, without any external libraries except PyQt6 and matplotlib for the GUI. It implements real database internals: custom variable length binary storage with tombstone deletes, B-Tree and hash indexing, schema persistence, a full constraint system, transactions with savepoints, a complete query system with joins and subqueries, DDL operations, views, user defined composite types, and stored procedures.
+PyBase is a minimal relational database engine built from scratch in Python, without any external libraries except PyQt6 and matplotlib for the GUI. It implements real database internals: custom variable length binary storage with tombstone deletes, B-Tree and hash indexing, schema persistence, a full constraint system, transactions with savepoints, a complete query system with joins and subqueries, DDL operations, views, user defined composite types, and stored procedures. The GUI also imports and exports JSON, CSV, Excel and Parquet data, and backs up and restores the whole database.
 
 ## Preview
 
@@ -67,15 +67,23 @@ Rows are stored with a one byte tombstone flag and a four byte length prefix, al
 - `RELEASE SAVEPOINT name`: discard a savepoint
 - Nested transactions are blocked
 
+**Import, Export and Backup**
+
+- Import JSON, CSV, Excel and Parquet files, with a preview and background loading
+- Export query results or the whole database
+- Back up and restore data, constraints, indexes, views, types and procedures in one file
+- See [Import, Export and Backup](#import-export-and-backup) for details and limits
+
 **Desktop GUI**
 
 - SQL editor with syntax highlighting and `Ctrl+Enter` to run
 - `Ctrl+/` to toggle line comments on selected lines
 - Run selected text only by highlighting a statement and running it
-- Multi-statement execution with comment stripping
+- Multi-statement execution with `--` comment stripping that leaves `--` inside quoted strings alone
 - Query history dropdown, persisted to `data/history.json`
 - Results table with row numbers and column headers
-- Export query results to CSV
+- Export query results to CSV, JSON, Excel or Parquet
+- Toolbar buttons for Import data, Export database, Backup and Restore
 - Bar, line, pie, scatter, and histogram chart tab via matplotlib
 - Live ER diagram tab with crow's foot notation and FK relationship lines
 - Schema browser with table row counts, column types, and constraint tags (PK, FK, UQ, IDX)
@@ -110,6 +118,8 @@ pybase/
 │   │   ├── results.py
 │   │   └── schema.py
 │   ├── widgets/
+│   │   ├── import_dialog.py
+│   │   ├── import_worker.py
 │   │   ├── column_stats_dialog.py
 │   │   ├── explain_dialog.py
 │   │   ├── font.py
@@ -120,6 +130,10 @@ pybase/
 │   └── main.py
 ├── query/
 │   ├── __init__.py
+│   ├── backup.py
+│   ├── comments.py
+│   ├── exporter.py
+│   ├── importer.py
 │   ├── dispatch.py
 │   ├── executor.py
 │   ├── expression.py
@@ -136,43 +150,54 @@ pybase/
 │   ├── schema_manager.py
 │   └── serializer.py
 ├── tests/
+│   ├── backup_test.py
+│   ├── bulk_test.py
 │   ├── cli_parser_test.py
+│   ├── comments_test.py
+│   ├── export_test.py
+│   ├── import_test.py
 │   ├── gui_test.py
 │   ├── phase_1_test.py
 │   ├── phase_2_test.py
 │   └── phase_3_test.py
 ├── __init__.py
 ├── .gitignore
+├── bench.py
 ├── cli.py
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 ├── LICENSE
+├── pytest.ini
 ├── README.md
 └── requirements.txt
 ```
 
 **Layer Responsibilities**
 
-| Layer | Responsibility |
-|---|---|
-| `cli.py` | Read input in a loop and delegate statements to the shared execution layer |
-| `core/database.py` | Own tables, views, custom types, and procedures; manage transactions and reload state on startup |
-| `core/table.py` | Validate and execute row operations, enforce constraints |
-| `core/transaction.py` | Manage two-phase atomic commits, buffered operations, and savepoints |
-| `query/sql_parser.py` | Parse SQL strings into structured data without database access |
-| `query/dispatch.py` | Execute parsed statements against the database; shared by CLI and GUI |
-| `query/expression.py` | Evaluate WHERE expressions, including comparisons, logical operations, arithmetic, bitwise operations, and subqueries |
-| `query/planner.py` | Build join plans for supported join types |
-| `query/executor.py` | Execute join plans and produce result rows |
-| `query/utils.py` | Provide shared query helpers and aggregate detection |
-| `storage/page.py` | Define page-level storage layout and helpers |
-| `storage/pager.py` | Read and write variable length rows, manage tombstones, compaction, and WAL handling |
-| `storage/serializer.py` | Convert rows to variable length binary data and back |
-| `storage/schema_manager.py` | Persist and load per-table `.schema` JSON files |
-| `storage/btree.py` | Provide B-Tree data structures and sorted key-value lookup |
-| `storage/hash_index.py` | Provide hash-based equality lookup |
-| `storage/index_manager.py` | Create, rebuild, and query B-Tree, hash, and composite indexes |
-| `gui/` | Provide the PyQt6 desktop interface, including the editor, results, charts, ER diagram, schema browser, and supporting widgets |
+| Layer                       | Responsibility                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `cli.py`                    | Read input in a loop and delegate statements to the shared execution layer                                                     |
+| `core/database.py`          | Own tables, views, custom types, and procedures; manage transactions and reload state on startup                               |
+| `core/table.py`             | Validate and execute row operations, enforce constraints                                                                       |
+| `core/transaction.py`       | Manage two-phase atomic commits, buffered operations, and savepoints                                                           |
+| `query/sql_parser.py`       | Parse SQL strings into structured data without database access                                                                 |
+| `query/dispatch.py`         | Execute parsed statements against the database; shared by CLI and GUI                                                          |
+| `query/expression.py`       | Evaluate WHERE expressions, including comparisons, logical operations, arithmetic, bitwise operations, and subqueries          |
+| `query/planner.py`          | Build join plans for supported join types                                                                                      |
+| `query/executor.py`         | Execute join plans and produce result rows                                                                                     |
+| `query/importer.py`         | Read data files, infer and convert column types, and load tables                                                               |
+| `query/exporter.py`         | Write query results or all tables to data files                                                                                |
+| `query/backup.py`           | Create, verify and restore database backups                                                                                    |
+| `query/comments.py`         | Remove `--` comments without touching quoted strings                                                                           |
+| `query/utils.py`            | Provide shared query helpers and aggregate detection                                                                           |
+| `storage/page.py`           | Define page-level storage layout and helpers                                                                                   |
+| `storage/pager.py`          | Read and write variable length rows, manage tombstones, compaction, and WAL handling                                           |
+| `storage/serializer.py`     | Convert rows to variable length binary data and back                                                                           |
+| `storage/schema_manager.py` | Persist and load per-table `.schema` JSON files                                                                                |
+| `storage/btree.py`          | Provide B-Tree data structures and sorted key-value lookup                                                                     |
+| `storage/hash_index.py`     | Provide hash-based equality lookup                                                                                             |
+| `storage/index_manager.py`  | Create, rebuild, and query B-Tree, hash, and composite indexes                                                                 |
+| `gui/`                      | Provide the PyQt6 desktop interface, including the editor, results, charts, ER diagram, schema browser, and supporting widgets |
 
 ---
 
@@ -190,6 +215,8 @@ cd pybase
 - Python 3.10+
 - PyQt6 (GUI only)
 - matplotlib (charts and ER diagram)
+- openpyxl (Excel import and export)
+- pyarrow (Parquet import and export)
 - pytest, pytest-cov, pytest-qt (tests only)
 
 Install the project dependencies:
@@ -224,12 +251,22 @@ pytest tests/phase_2_test.py -v -s
 pytest tests/phase_3_test.py -v -s
 pytest tests/cli_parser_test.py -v -s
 pytest tests/gui_test.py -v -s
+pytest tests/comments_test.py tests/bulk_test.py -v -s
+pytest tests/import_test.py tests/export_test.py tests/backup_test.py -v -s
 ```
 
 GUI tests use Qt's offscreen platform plugin so they can run without opening a visible window. If they fail to launch in an unfamiliar environment, run with the following environment variable:
 
 ```bash
 QT_QPA_PLATFORM=offscreen pytest tests/ -v -s
+```
+
+`pytest.ini` adds the project root to the import path, so run tests from that folder.
+
+### Time the importer
+
+```bash
+python bench.py
 ```
 
 ## Continuous Integration
@@ -404,30 +441,30 @@ COMMIT;
 
 ## Data Types
 
-| Type | Python equivalent | Storage size |
-|---|---|---|
-| `int` | `int` | 4 bytes signed |
-| `bigint` | `int` | 8 bytes signed |
-| `smallint` | `int` | 2 bytes signed |
-| `tinyint` | `int` | 1 byte signed |
-| `float` | `float` | 8 bytes IEEE 754 double |
-| `boolean` | `bool` | 1 byte |
-| `string` | `str` | 256 bytes fixed width |
-| `varchar(n)` | `str` | n bytes fixed width |
-| `char(n)` | `str` | n bytes fixed width |
-| `enum(v1,v2,...)` | `str`, restricted to the list | Fixed width, sized to longest value |
-| `uuid`, `uniqueidentifier` | `str`, standard UUID format | 16 bytes |
-| `decimal(p,s)` | `Decimal` | 8 bytes scaled int64 |
-| `money` | `Decimal` | 8 bytes scaled int64 |
-| `date` | `date` | 4 bytes signed |
-| `datetime` | `datetime` | 8 bytes signed |
-| `timestamp` | `datetime` | 8 bytes signed |
-| `time` | `time` | 4 bytes signed |
-| `text` | `str` | Variable length, 4 byte length prefix |
-| `blob` | `bytes` | Variable length, 4 byte length prefix |
-| `json` | `str`, validated as JSON | Variable length, 4 byte length prefix |
-| `xml` | `str`, validated as XML | Variable length, 4 byte length prefix |
-| User defined type (`CREATE TYPE`) | `str`, validated field by field against the type | Stored as `json`, variable length |
+| Type                              | Python equivalent                                | Storage size                          |
+| --------------------------------- | ------------------------------------------------ | ------------------------------------- |
+| `int`                             | `int`                                            | 4 bytes signed                        |
+| `bigint`                          | `int`                                            | 8 bytes signed                        |
+| `smallint`                        | `int`                                            | 2 bytes signed                        |
+| `tinyint`                         | `int`                                            | 1 byte signed                         |
+| `float`                           | `float`                                          | 8 bytes IEEE 754 double               |
+| `boolean`                         | `bool`                                           | 1 byte                                |
+| `string`                          | `str`                                            | 256 bytes fixed width                 |
+| `varchar(n)`                      | `str`                                            | n bytes fixed width                   |
+| `char(n)`                         | `str`                                            | n bytes fixed width                   |
+| `enum(v1,v2,...)`                 | `str`, restricted to the list                    | Fixed width, sized to longest value   |
+| `uuid`, `uniqueidentifier`        | `str`, standard UUID format                      | 16 bytes                              |
+| `decimal(p,s)`                    | `Decimal`                                        | 8 bytes scaled int64                  |
+| `money`                           | `Decimal`                                        | 8 bytes scaled int64                  |
+| `date`                            | `date`                                           | 4 bytes signed                        |
+| `datetime`                        | `datetime`                                       | 8 bytes signed                        |
+| `timestamp`                       | `datetime`                                       | 8 bytes signed                        |
+| `time`                            | `time`                                           | 4 bytes signed                        |
+| `text`                            | `str`                                            | Variable length, 4 byte length prefix |
+| `blob`                            | `bytes`                                          | Variable length, 4 byte length prefix |
+| `json`                            | `str`, validated as JSON                         | Variable length, 4 byte length prefix |
+| `xml`                             | `str`, validated as XML                          | Variable length, 4 byte length prefix |
+| User defined type (`CREATE TYPE`) | `str`, validated field by field against the type | Stored as `json`, variable length     |
 
 `BLOB` values are entered in SQL using hex literal syntax, for example `x'48656c6c6f'`. `JSON`, `XML`, and user defined composite type columns are validated for well formed and, for composite types, structurally correct content on insert and update, and rejected with an error if the content does not match. `ENUM` values must exactly match one of the values declared at `CREATE TABLE` time. `UUID` values must be a valid standard UUID string.
 
@@ -449,24 +486,24 @@ Deletes write the tombstone byte in place at the row's stored offset, which is a
 
 ## Constraints
 
-| Constraint | Behaviour |
-|---|---|
-| `PRIMARY KEY` | UNIQUE + NOT NULL, single column or composite |
-| `COMPOSITE PRIMARY KEY` | Uniqueness enforced across the combination of columns |
-| `UNIQUE` | No duplicate values, single column or composite |
-| `NOT NULL` | Rejects NULL on insert and update |
-| `DEFAULT` | Substituted when value is omitted or NULL, quoted values with embedded commas are parsed correctly |
-| `CHECK` | Arbitrary comparison evaluated on insert and update |
-| `AUTO_INCREMENT` | Counter persisted to schema, never reused after restart, never advanced on a failed insert |
-| `FOREIGN KEY` | Value must exist in referenced table, enforced on insert, update, and commit |
-| `ON DELETE CASCADE` | Child rows deleted automatically when parent is deleted |
-| `ON UPDATE CASCADE` | Child FK values updated automatically when parent PK changes |
-| `JSON` validity | Value must parse as well formed JSON |
-| `XML` validity | Value must parse as well formed XML |
-| `ENUM` validity | Value must exactly match one of the declared allowed values |
-| `UUID` validity | Value must be a valid standard UUID string |
+| Constraint              | Behaviour                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ |
+| `PRIMARY KEY`           | UNIQUE + NOT NULL, single column or composite                                                          |
+| `COMPOSITE PRIMARY KEY` | Uniqueness enforced across the combination of columns                                                  |
+| `UNIQUE`                | No duplicate values, single column or composite                                                        |
+| `NOT NULL`              | Rejects NULL on insert and update                                                                      |
+| `DEFAULT`               | Substituted when value is omitted or NULL, quoted values with embedded commas are parsed correctly     |
+| `CHECK`                 | Arbitrary comparison evaluated on insert and update                                                    |
+| `AUTO_INCREMENT`        | Counter persisted to schema, never reused after restart, never advanced on a failed insert             |
+| `FOREIGN KEY`           | Value must exist in referenced table, enforced on insert, update, and commit                           |
+| `ON DELETE CASCADE`     | Child rows deleted automatically when parent is deleted                                                |
+| `ON UPDATE CASCADE`     | Child FK values updated automatically when parent PK changes                                           |
+| `JSON` validity         | Value must parse as well formed JSON                                                                   |
+| `XML` validity          | Value must parse as well formed XML                                                                    |
+| `ENUM` validity         | Value must exactly match one of the declared allowed values                                            |
+| `UUID` validity         | Value must be a valid standard UUID string                                                             |
 | Composite type validity | Value must be a JSON object matching the type's fields and field types exactly, including nested types |
-| Duplicate rows | Exact duplicate rows always rejected |
+| Duplicate rows          | Exact duplicate rows always rejected                                                                   |
 
 ---
 
@@ -474,16 +511,18 @@ Deletes write the tombstone byte in place at the row's stored offset, which is a
 
 Each table produces a data file, a schema file, and a write-ahead log (WAL) in the `data/` directory. Views, user defined types, and stored procedures are persisted database-wide rather than per table. The WAL records pending changes for durability and crash recovery; it is replayed on startup before schemas are loaded.
 
-| File | Contents |
-|---|---|
-| `table_name.db` | Variable length binary row data with tombstone flags |
+| File                | Contents                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `table_name.db`     | Variable length binary row data with tombstone flags                                               |
 | `table_name.schema` | JSON containing columns, types, constraints, indexes, foreign keys, and the auto increment counter |
-| `table_name.wal` | Append-only log of transactional changes for recovery and replay |
-| `views.json` | JSON containing all database-wide view definitions |
-| `custom_types.json` | JSON containing all database-wide user defined composite type definitions |
-| `procedures.json` | JSON containing all database-wide stored procedure definitions and parameter lists |
+| `table_name.wal`    | Append-only log of transactional changes for recovery and replay                                   |
+| `views.json`        | JSON containing all database-wide view definitions                                                 |
+| `custom_types.json` | JSON containing all database-wide user defined composite type definitions                          |
+| `procedures.json`   | JSON containing all database-wide stored procedure definitions and parameter lists                 |
 
 On startup the database scans `data/` for `.schema` files and reloads all tables automatically, rebuilding B-Tree, hash, and composite indexes and restoring all constraint definitions. Views, custom types, and procedures are reloaded from their respective JSON files. Row byte offsets are rebuilt in memory on load so deletes can target exact row positions without a full file scan. `DROP DATABASE` clears all tables, views, custom types, procedures, and query history, both in memory and on disk.
+
+Imports write each table's pages as one batch. To save a copy of the database, see [Backup and restore](#backup-and-restore).
 
 ---
 
@@ -512,22 +551,62 @@ PyBase uses a two-phase atomic commit model:
 
 ---
 
+## Import, Export and Backup
+
+### Importing
+
+Click **Import data** and choose a `.json`, `.csv`, `.xlsx` or `.parquet` file. A preview opens before anything is written.
+
+- Excel sheets, or JSON shaped like `{"users": [...], "orders": [...]}`, become separate tables that can be ticked individually.
+- Rename a table, or pick an existing one to append to.
+- For new tables, set column types and an optional primary key. `id` is preselected when its values are complete and unique.
+- The first 200 rows can be edited. Edits change what is imported, not the source file.
+- New tables skip invalid rows and report them. A repeated or empty primary key stops the import.
+- Appending is all or nothing. In files with several tables, parent tables must come before their children.
+- Only `.xlsx` is supported for Excel, not `.xls`.
+
+### Exporting
+
+**Export Results** saves the last query result as CSV, JSON, Excel or Parquet. **Export database** saves every table as JSON, Excel, or a zip of CSV or Parquet files. Choose the format under "Save as type".
+
+Exports carry data only. Keys, indexes, views, types and procedures are not included, and column types are inferred again on import. Dates and decimals from JSON return as text, and binary values are written as hex. CSV cannot tell an empty string from NULL. Unzip CSV and Parquet exports before importing them.
+
+### Backup and restore
+
+**Backup** writes one zip holding every table and schema file, plus views, custom types, procedures and a manifest with a SHA-256 checksum per file. **Restore** replaces the current database after confirmation. It verifies the checksums and loads the backup in a temporary folder first, so a damaged backup changes nothing.
+
+Query history is not backed up. A crash during the final folder swap can leave the previous data in a folder ending in `_old`.
+
+### Import performance
+
+Imports buffer pages in memory, write a temporary file, sync it once and swap it in, instead of syncing every row. Measured on one Windows machine with Python 3.12, without a primary key:
+
+| Rows   | Before batching | After batching |
+| ------ | --------------- | -------------- |
+| 1,000  | 9.88 s          | 0.02 s         |
+| 10,000 | 123.56 s        | 0.56 s         |
+
+A primary key adds time on large files because each row is checked against the existing ones.
+
+---
+
 ## GUI
 
 ```bash
 python -m gui.main
 ```
 
-| Panel | Description |
-|---|---|
-| SQL Editor | Write and run SQL with syntax highlighting and Ctrl+Enter shortcut |
-| Query History | Dropdown of previous queries, persisted across sessions |
-| Results Table | Tabbed panel showing query results with row numbers, exportable to CSV |
-| Chart Tab | Auto-renders bar, line, pie, scatter, or histogram from SELECT results |
-| ER Diagram Tab | Live entity-relationship diagram with crow's foot FK notation |
+| Panel          | Description                                                                                                            |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| SQL Editor     | Write and run SQL with syntax highlighting and Ctrl+Enter shortcut                                                     |
+| Query History  | Dropdown of previous queries, persisted across sessions                                                                |
+| Results Table  | Tabbed panel showing query results with row numbers, exportable to CSV, JSON, Excel or Parquet                         |
+| Toolbar        | Show or hide the schema, import data, export the database, back up and restore                                         |
+| Chart Tab      | Auto-renders bar, line, pie, scatter, or histogram from SELECT results                                                 |
+| ER Diagram Tab | Live entity-relationship diagram with crow's foot FK notation                                                          |
 | Schema Browser | All tables, column types, constraint tags, live row counts, right click actions, and column statistics on double click |
-| Query Plan | Non-modal window showing the `EXPLAIN` output for a query |
-| Status Bar | Indicator when a transaction is active |
+| Query Plan     | Non-modal window showing the `EXPLAIN` output for a query                                                              |
+| Status Bar     | Indicator when a transaction is active                                                                                 |
 
 Clicking a table in the schema browser loads `SELECT * FROM table_name;` into the editor. Right clicking a table offers refresh, rename, truncate, compact, and drop, with confirmation dialogs on destructive actions. Right clicking or double clicking a column offers index creation and a column statistics window showing count, null count, min/max/avg for numeric columns, distinct count for other types, and a per-value breakdown for `ENUM` columns.
 

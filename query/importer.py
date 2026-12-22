@@ -107,7 +107,7 @@ def _infer(values):
     return "text", str
 
 
-def import_file(db, file_path, table_name=None):
+def import_file(db, file_path, table_name=None, progress=None):
     """Create a table from a file. Returns (table_name, inserted, errors)."""
     path = Path(file_path)
     reader = READERS.get(path.suffix.lower())
@@ -136,11 +136,18 @@ def import_file(db, file_path, table_name=None):
     table = db.create_table(table_name, [(n, t[0]) for n, t in zip(names, types)])
 
     inserted, errors = 0, []
-    for number, row in enumerate(rows, start=1):
-        try:
-            table.insert([None if v is None else convert(v)
-                          for v, (_, convert) in zip(row, types)], db=db)
-            inserted += 1
-        except Exception as exc:
-            errors.append(f"Row {number}: {exc}")
+    try:
+        with table.pager.batch():
+            for number, row in enumerate(rows, start=1):
+                try:
+                    table.insert([None if v is None else convert(v)
+                                  for v, (_, convert) in zip(row, types)], db=db)
+                    inserted += 1
+                except (ValueError, TypeError) as exc:
+                    errors.append(f"Row {number}: {exc}")
+                if progress and (number % 100 == 0 or number == len(rows)):
+                    progress(number, len(rows))
+    except Exception:
+        db.drop_table(table_name)  # all or nothing on unexpected failures
+        raise
     return table_name, inserted, errors

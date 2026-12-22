@@ -7,6 +7,7 @@ from PyQt6.QtCore import Qt
 from gui.widgets.font import get_mono_font
 from gui.widgets.highlighter import SQLHighlighter
 from gui.widgets.history import QueryHistoryBar
+from query.comments import strip_comments
 from query.dispatch import execute_statement
 
 
@@ -281,16 +282,9 @@ class EditorPanel(QWidget):
         BEGIN also has an unrelated standalone meaning for starting a
         transaction elsewhere in the language.
         """
-        lines = []
-        for line in raw.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("--"):
-                continue
-            if "--" in stripped:
-                stripped = stripped[:stripped.index("--")].strip()
-            lines.append(stripped)
-
-        cleaned = " ".join(lines)
+        cleaned = " ".join(
+            line.strip() for line in strip_comments(raw).splitlines()
+        )
 
         statements         = []
         current            = ""

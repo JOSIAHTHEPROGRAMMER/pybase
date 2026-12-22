@@ -1,5 +1,6 @@
 import os
 import zlib
+from contextlib import contextmanager
 from .serializer import Serializer
 from .page import (
     Page, PAGE_SIZE, PAGE_BODY_SIZE,
@@ -25,12 +26,38 @@ class Pager:
         if not os.path.exists(self.file_path):
             open(self.file_path, "wb").close()
 
+        self._cache = None  # page_num -> Page, only during a batch
         self._recover()
 
+    @contextmanager
+    def batch(self):
+        """
+        Buffer pages in memory, then replace the data file in one atomic step.
+        A crash or error leaves the old file untouched, so no WAL is needed.
+        """
+        self._cache = {
+            i: self.read_page(i) for i in range(self._page_count())
+        }
+        try:
+            yield
+            temp_path = self.file_path + ".tmp"
+            with open(temp_path, "wb") as f:
+                for i in range(len(self._cache)):
+                    f.write(self._cache[i].to_bytes())
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, self.file_path)
+        finally:
+            self._cache = None
+
     def _page_count(self) -> int:
+        if self._cache is not None:
+            return len(self._cache)
         return os.path.getsize(self.file_path) // PAGE_SIZE
 
     def read_page(self, page_num: int) -> Page:
+        if self._cache is not None:
+            return self._cache[page_num]
         with open(self.file_path, "rb") as f:
             f.seek(page_num * PAGE_SIZE)
             data = f.read(PAGE_SIZE)
@@ -39,6 +66,9 @@ class Pager:
         return Page.from_bytes(data)
 
     def write_page(self, page_num: int, page: Page):
+        if self._cache is not None:
+            self._cache[page_num] = page
+            return
         current_count = self._page_count()
         with open(self.file_path, "r+b") as f:
             if page_num >= current_count:
@@ -62,6 +92,8 @@ class Pager:
         return None
 
     def _write_wal_entry(self, page_num: int, page: Page):
+        if self._cache is not None:
+            return
         data     = page.to_bytes()
         checksum = zlib.crc32(data) & 0xFFFFFFFF
         entry    = (
@@ -75,6 +107,8 @@ class Pager:
             os.fsync(f.fileno())
 
     def _clear_wal(self):
+        if self._cache is not None:
+            return
         with open(self.wal_path, "wb") as f:
             pass
 

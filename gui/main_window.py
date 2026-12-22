@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import QFileDialog, QMessageBox, QHBoxLayout
 from gui.widgets.import_dialog import ImportDialog
 from gui.widgets.import_worker import run_import
 from query.importer import load_file
+from query.backup import backup, restore
 from query.exporter import WRITERS, export_database
 
 
@@ -211,6 +212,13 @@ class MainWindow(QMainWindow):
         export_btn.setFixedHeight(22)
         export_btn.clicked.connect(self._export_database)
         toolbar.addWidget(export_btn)
+        for text, handler in (("Backup", self._backup), ("Restore", self._restore)):
+            button = QToolButton()
+            button.setObjectName("schema_toggle")
+            button.setText(text)
+            button.setFixedHeight(22)
+            button.clicked.connect(handler)
+            toolbar.addWidget(button)
         toolbar.addStretch()
         right_layout.addLayout(toolbar)
 
@@ -350,6 +358,39 @@ class MainWindow(QMainWindow):
         self.status_bar.update_status(self.db.in_transaction())
 
     #  Data import
+    def _backup(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Back up database", "pybase_backup.zip", "Backup (*.zip)")
+        if not path:
+            return
+        try:
+            count, path = backup(self.db, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Backup failed", str(exc))
+            return
+        QMessageBox.information(
+            self, "Backup", f"Backed up {count} table(s) to {path}")
+
+    def _restore(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Restore database", "", "Backup (*.zip)")
+        if not path:
+            return
+        answer = QMessageBox.question(
+            self, "Restore database",
+            "This replaces every table, view, type and procedure. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            count = restore(self.db, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Restore failed", str(exc))
+            return
+        self._on_query_result([], [], f"Restored {count} table(s).")
+        self.results_panel.refresh_er()
+
     def _export_database(self):
         path, kind = QFileDialog.getSaveFileName(
             self, "Export database", "pybase_export", ";;".join(WRITERS))

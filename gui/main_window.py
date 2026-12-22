@@ -10,7 +10,9 @@ from gui.panels.schema import SchemaPanel
 from gui.widgets.status_bar import TransactionStatusBar
 from gui.widgets.explain_dialog import ExplainDialog
 from PyQt6.QtWidgets import QFileDialog, QMessageBox, QHBoxLayout
+from gui.widgets.import_dialog import ImportDialog
 from gui.widgets.import_worker import run_import
+from query.importer import load_file
 
 
 BACKGROUND = "#0f0f0f"
@@ -347,12 +349,15 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            table, count, errors = run_import(self, self.db, path)
+            dialog = ImportDialog(self.db, load_file(path), parent=self)
+            if not dialog.exec():
+                return
+            results, errors = run_import(self, self.db, dialog.plans())
         except Exception as exc:
             QMessageBox.warning(self, "Import failed", str(exc))
             return
         self._refresh_schema()
-        message = f"Imported {count} row(s) into '{table}'."
+        message = "\n".join(f"Imported {n} row(s) into '{t}'." for t, n in results)
         if errors:
             message += f"\n{len(errors)} skipped:\n" + "\n".join(errors[:5])
         QMessageBox.information(self, "Import", message)                                                          #

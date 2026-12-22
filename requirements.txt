@@ -3,3 +3,5 @@ matplotlib
 pytest>=9.0.2
 pytest-cov
 pytest-qt
+openpyxl
+pyarrow

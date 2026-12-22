@@ -1,7 +1,7 @@
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QSplitter, QToolButton, QSizePolicy
 )
-from PyQt6.QtCore import Qt, QTimer, QSize
+from PyQt6.QtCore import Qt, QTimer
 
 from core.database import Database
 from gui.panels.editor import EditorPanel
@@ -9,6 +9,10 @@ from gui.panels.results import ResultsPanel
 from gui.panels.schema import SchemaPanel
 from gui.widgets.status_bar import TransactionStatusBar
 from gui.widgets.explain_dialog import ExplainDialog
+from PyQt6.QtWidgets import QFileDialog, QMessageBox, QHBoxLayout
+from query.importer import import_file
+
+
 BACKGROUND = "#0f0f0f"
 BORDER     = "#2e2e2e"
 
@@ -121,6 +125,30 @@ class MainWindow(QMainWindow):
             QMessageBox QPushButton:hover, QInputDialog QPushButton:hover {{
                 background-color: #3a3a3a;
             }}
+
+            QMenu {{
+                background-color: #1a1a1a;
+                border: 1px solid {BORDER};
+                border-radius: 6px;
+                padding: 4px;
+            }}
+            QMenu::item {{
+                background-color: transparent;
+                padding: 6px 24px;
+                border-radius: 4px;
+            }}
+            QMenu::item:selected {{
+                background-color: #2e2e2e;
+                color: #00e599;
+            }}
+            QMenu::item:disabled {{ color: #666; }}
+            QMenu::separator {{
+                height: 1px;
+                background: {BORDER};
+                margin: 4px 8px;
+            }}
+
+
         """)
 
     #  UI construction                                                     #
@@ -156,16 +184,26 @@ class MainWindow(QMainWindow):
         self._schema_visible = True
         self._toggle_btn = QToolButton()
         self._toggle_btn.setObjectName("schema_toggle")
-        self._toggle_btn.setText("‹ Schema")
+        self._toggle_btn.setText("< Schema")
         self._toggle_btn.setToolTip("Toggle schema panel (Ctrl+\\)")
         self._toggle_btn.setFixedHeight(22)
         self._toggle_btn.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
         self._toggle_btn.clicked.connect(self._toggle_schema)
-        right_layout.addWidget(
-            self._toggle_btn, 0, Qt.AlignmentFlag.AlignLeft
-        )
+
+
+        import_btn = QToolButton()
+        import_btn.setObjectName("schema_toggle")  # reuses the toggle's style
+        import_btn.setText("Import data")
+        import_btn.setFixedHeight(22)
+        import_btn.clicked.connect(self._import_data)
+
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self._toggle_btn)
+        toolbar.addWidget(import_btn)
+        toolbar.addStretch()
+        right_layout.addLayout(toolbar)
 
         self.right_splitter = QSplitter(Qt.Orientation.Vertical)
         self.right_splitter.setHandleWidth(4)
@@ -275,7 +313,7 @@ class MainWindow(QMainWindow):
         self._schema_visible = visible
         if visible:
             self.schema_panel.show()
-            self._toggle_btn.setText("‹ Schema")
+            self._toggle_btn.setText("< Schema")
             self._apply_main_ratio()
         else:
             self.schema_panel.hide()
@@ -301,3 +339,20 @@ class MainWindow(QMainWindow):
 
     def _update_transaction_status(self):
         self.status_bar.update_status(self.db.in_transaction())
+
+    #  Data import
+    def _import_data(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import data", "", "Data files (*.json *.csv *.xlsx *.parquet)")
+        if not path:
+            return
+        try:
+            table, count, errors = import_file(self.db, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import failed", str(exc))
+            return
+        self._refresh_schema()
+        message = f"Imported {count} row(s) into '{table}'."
+        if errors:
+            message += f"\n{len(errors)} skipped:\n" + "\n".join(errors[:5])
+        QMessageBox.information(self, "Import", message)                                                          #

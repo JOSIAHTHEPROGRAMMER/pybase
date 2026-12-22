@@ -127,10 +127,12 @@ def _sources(path):
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         # {"users": [{...}], "orders": [{...}]} means several tables
         if isinstance(data, dict) and data and all(
-                isinstance(v, list) and v and all(isinstance(r, dict) for r in v)
-                for v in data.values()):
+                isinstance(v, list) and all(isinstance(r, dict) for r in v)
+                for v in data.values()) and any(data.values()):
             found = []
             for name, records in data.items():
+                if not records:
+                    continue  # no rows means no column names to create
                 heads = list(dict.fromkeys(k for r in records for k in r))
                 found.append((name, heads,
                               [[r.get(h) for h in heads] for r in records]))

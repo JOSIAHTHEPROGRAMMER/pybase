@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import QFileDialog, QMessageBox, QHBoxLayout
 from gui.widgets.import_dialog import ImportDialog
 from gui.widgets.import_worker import run_import
 from query.importer import load_file
+from query.exporter import WRITERS, export_database
 
 
 BACKGROUND = "#0f0f0f"
@@ -204,6 +205,12 @@ class MainWindow(QMainWindow):
         toolbar = QHBoxLayout()
         toolbar.addWidget(self._toggle_btn)
         toolbar.addWidget(import_btn)
+        export_btn = QToolButton()
+        export_btn.setObjectName("schema_toggle")
+        export_btn.setText("Export database")
+        export_btn.setFixedHeight(22)
+        export_btn.clicked.connect(self._export_database)
+        toolbar.addWidget(export_btn)
         toolbar.addStretch()
         right_layout.addLayout(toolbar)
 
@@ -343,6 +350,19 @@ class MainWindow(QMainWindow):
         self.status_bar.update_status(self.db.in_transaction())
 
     #  Data import
+    def _export_database(self):
+        path, kind = QFileDialog.getSaveFileName(
+            self, "Export database", "pybase_export", ";;".join(WRITERS))
+        if not path:
+            return
+        try:
+            count, path = export_database(self.db, path, kind)
+        except Exception as exc:
+            QMessageBox.warning(self, "Export failed", str(exc))
+            return
+        QMessageBox.information(
+            self, "Export", f"Exported {count} table(s) to {path}")
+
     def _import_data(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import data", "", "Data files (*.json *.csv *.xlsx *.parquet)")

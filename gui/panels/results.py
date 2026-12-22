@@ -7,6 +7,7 @@ from PyQt6.QtGui import  QColor
 import csv
 
 from gui.widgets.font import get_mono_font
+from query.exporter import RESULT_KINDS, export_result
 BACKGROUND   = "#0f0f0f"
 PANEL        = "#1a1a1a"
 BORDER       = "#2e2e2e"
@@ -106,7 +107,7 @@ class ResultsPanel(QWidget):
         toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.addStretch()
 
-        self.export_btn = QPushButton("Export CSV")
+        self.export_btn = QPushButton("Export Results")
         self.export_btn.setEnabled(False)
         self.export_btn.setFixedHeight(28)
         self.export_btn.setStyleSheet(f"""
@@ -288,27 +289,14 @@ class ResultsPanel(QWidget):
         self.er_panel.refresh()
 
     def _export_csv(self):
-        """
-        Write the last displayed result set to a CSV file chosen by the user.
-        Button is disabled whenever there is nothing to export.
-        """
+        """Save the last displayed result set in the chosen format."""
         if not self._last_columns or not self._last_rows:
             return
-
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Export Results to CSV", "results.csv", "CSV Files (*.csv)"
-        )
-        if not file_path:
+        path, kind = QFileDialog.getSaveFileName(
+            self, "Export results", "results", ";;".join(RESULT_KINDS))
+        if not path:
             return
-
         try:
-            with open(file_path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(self._last_columns)
-                writer.writerows(self._last_rows)
+            export_result(self._last_columns, self._last_rows, path, kind)
         except Exception as e:
-            error_box = QMessageBox(self)
-            error_box.setWindowTitle("Export Failed")
-            error_box.setText(f"Could not write CSV file: {e}")
-            error_box.setStandardButtons(QMessageBox.StandardButton.Ok)
-            error_box.exec()
+            QMessageBox.warning(self, "Export failed", f"Could not export: {e}")

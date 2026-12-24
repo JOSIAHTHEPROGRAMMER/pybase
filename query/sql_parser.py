@@ -1,5 +1,6 @@
 import re
 
+from query.select_parser import find_set_operator, parse_select_statement
 from query.where_parser import WhereParser
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
@@ -349,205 +350,15 @@ def _split_values(values_part: str) -> list:
 
 
 def _detect_set_operator(command: str):
-    depth = 0
-    upper = command.upper()
-    for op in ("UNION ALL", "UNION", "INTERSECT", "EXCEPT"):
-        i = 0
-        while i < len(upper):
-            if upper[i] == "(": depth += 1
-            elif upper[i] == ")": depth -= 1
-            elif depth == 0 and upper[i:i+len(op)] == op:
-                prev_ok = i == 0 or upper[i-1] == " "
-                next_ok = i + len(op) >= len(upper) or upper[i+len(op)] == " "
-                if prev_ok and next_ok:
-                    return op, command[:i].strip(), command[i+len(op):].strip()
-            i += 1
-        depth = 0
-    return None
-
-
-def _parse_join(command: str) -> dict | None:
-    upper = command.upper()
-    join_types = ["FULL OUTER JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "CROSS JOIN"]
-
-    for jt in join_types:
-        if jt in upper:
-            idx        = upper.index(jt)
-            left_part  = command[:idx].strip()
-
-            left_upper = left_part.upper()
-            if "FROM" in left_upper:
-                from_idx  = left_upper.rindex("FROM")
-                left_part = left_part[from_idx + 4:].strip()
-
-            rest       = command[idx + len(jt):].strip()
-            join_type  = jt.replace(" JOIN", "").replace(" OUTER", "").strip()
-
-            if " ON " in rest.upper():
-                on_idx       = rest.upper().index(" ON ")
-                right_part   = rest[:on_idx].strip()
-                on_clause    = rest[on_idx + 4:].strip()
-
-                tail = ""
-                for keyword in ("WHERE", "ORDER BY", "GROUP BY", "LIMIT", "HAVING"):
-                    kw_idx = on_clause.upper().find(keyword)
-                    if kw_idx != -1:
-                        tail      = on_clause[kw_idx:]
-                        on_clause = on_clause[:kw_idx].strip()
-                        break
-
-                left_alias   = None
-                right_alias  = None
-
-                if " AS " in left_part.upper():
-                    ai = left_part.upper().index(" AS ")
-                    left_alias = left_part[ai + 4:].strip().lower()
-                    left_part  = left_part[:ai].strip()
-                elif " " in left_part.strip():
-                    parts      = left_part.strip().split()
-                    left_alias = parts[-1].lower()
-                    left_part  = parts[0]
-
-                if " AS " in right_part.upper():
-                    ai = right_part.upper().index(" AS ")
-                    right_alias = right_part[ai + 4:].strip().lower()
-                    right_part  = right_part[:ai].strip()
-                elif " " in right_part.strip():
-                    parts       = right_part.strip().split()
-                    right_alias = parts[-1].lower()
-                    right_part  = parts[0]
-
-                eq_idx    = on_clause.index("=")
-                on_left   = on_clause[:eq_idx].strip().lower()
-                on_right  = on_clause[eq_idx + 1:].strip().lower()
-
-                return {
-                    "join_type":   join_type,
-                    "left_table":  left_part.strip().lower(),
-                    "right_table": right_part.strip().lower(),
-                    "left_alias":  left_alias,
-                    "right_alias": right_alias,
-                    "on_left":     on_left,
-                    "on_right":    on_right,
-                    "tail":        tail,
-                }
-            elif jt == "CROSS JOIN":
-                return {
-                    "join_type":   "CROSS",
-                    "left_table":  left_part.strip().lower(),
-                    "right_table": rest.strip().lower(),
-                    "left_alias":  None,
-                    "right_alias": None,
-                    "on_left":     None,
-                    "on_right":    None,
-                }
-    return None
+    return find_set_operator(command)
 
 
 def parse_select(command: str):
     """
-    Parse a SELECT command and return table name, columns, conditions,
-    order_by tuple, and limit value.
-
-    Clause extraction order: LIMIT first, then ORDER BY, then WHERE.
+    Return (table, columns, conditions, order_by, limit, distinct,
+    group_by, having, join, alias_map).
     """
-    command = command.strip().rstrip(";")
-    if re.search(r"(?is)\bFROM\s*\(", command):
-        raise ValueError("Subqueries in FROM are not supported yet.")
-    head = re.split(r"(?i)\bFROM\b", command)[0]
-    if re.search(r"(?i)\(\s*SELECT\b|\bCASE\b|\bOVER\s*\(", head):
-        raise ValueError("Subqueries, CASE and window functions in SELECT are not supported yet.")
-    if re.search(r"(?i)\bOFFSET\s+\d", command):
-        raise ValueError("OFFSET is not supported yet.")
-    join = _parse_join(command)
-
-    if join:
-         table_name = join["left_table"]
-         rest = join.get("tail", "")
-
-    alias_map = {}
-    from_idx     = command.upper().index("FROM")
-    select_part  = command[:from_idx]
-
-    if not join:
-     rest = command[from_idx + 4:]
-
-    raw_cols = select_part[select_part.upper().index("SELECT") + 6:].strip()
-
-    distinct = False
-    if raw_cols.upper().startswith("DISTINCT"):
-        distinct  = True
-        raw_cols  = raw_cols[8:].strip()
-
-    if raw_cols.strip() == "*":
-        selected_columns = ["*"]
-    else:
-        selected_columns = []
-
-        for col in raw_cols.split(","):
-            col = col.strip()
-            upper = col.upper()
-            if " AS " in upper:
-                idx  = upper.index(" AS ")
-                name = col[:idx].strip().lower()
-                alias = col[idx + 4:].strip().lower()
-                selected_columns.append(name)
-                alias_map[name] = alias
-            else:
-                selected_columns.append(col.lower())
-
-    limit = None
-    if "LIMIT" in rest.upper():
-        limit_idx = rest.upper().index("LIMIT")
-        limit_val = rest[limit_idx + 5:].strip()
-        rest      = rest[:limit_idx].strip()
-        limit     = int(limit_val)
-
-    order_by = []
-    if "ORDER BY" in rest.upper():
-        order_idx    = rest.upper().index("ORDER BY")
-        order_clause = rest[order_idx + 8:].strip()
-        rest         = rest[:order_idx].strip()
-
-        for part in order_clause.split(","):
-            parts     = part.strip().split()
-            col       = parts[0].lower()
-            direction = parts[1].upper() if len(parts) > 1 else "ASC"
-
-            for real, alias in alias_map.items():
-                if col == alias:
-                    col = real
-                    break
-
-            order_by.append((col, direction))
-
-    group_by = []
-    having   = []
-    if "GROUP BY" in rest.upper():
-        gb_idx   = rest.upper().index("GROUP BY")
-        gb_clause = rest[gb_idx + 8:].strip()
-        rest      = rest[:gb_idx].strip()
-        if "HAVING" in gb_clause.upper():
-            hav_idx   = gb_clause.upper().index("HAVING")
-            having    = parse_conditions(gb_clause[hav_idx + 6:].strip())
-            gb_clause = gb_clause[:hav_idx].strip()
-        group_by = [c.strip().lower() for c in gb_clause.split(",")]
-
-    conditions = []
-    if "WHERE" in rest.upper():
-        where_idx  = rest.upper().index("WHERE")
-        where_part = rest[where_idx + 5:]
-        conditions = parse_conditions(where_part)
-        if not join:
-            table_name = rest[:where_idx].strip()
-    else:
-        if not join:
-            table_name = rest.strip()
-
-    if not join and " AS " in table_name.upper():
-        idx = table_name.upper().index(" AS ")
-        table_name = table_name[:idx].strip()
-    return table_name, selected_columns, conditions, order_by, limit, distinct, group_by, having, join, alias_map
+    return parse_select_statement(command, parse_conditions)
 
 
 def parse_delete(command: str):

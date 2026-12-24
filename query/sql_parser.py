@@ -2,6 +2,7 @@ import re
 
 from query.select_parser import find_set_operator, parse_select_statement
 from query.where_parser import WhereParser
+from query.write_parser import WriteParser
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from query.utils import _has_aggregate
@@ -35,10 +36,10 @@ def _parse_value(val: str):
         return bytes.fromhex(hex_str)
 
     if val.startswith('"') and val.endswith('"'):
-        return val[1:-1]
+        return val[1:-1].replace('""', '"')
 
     if val.startswith("'") and val.endswith("'"):
-        inner = val[1:-1]
+        inner = val[1:-1].replace("''", "'")
         try:
             if " " in inner and len(inner) == 19:
                 return datetime.strptime(inner, "%Y-%m-%d %H:%M:%S")
@@ -288,27 +289,8 @@ def parse_drop_database(command: str) -> bool:
 
 
 def parse_insert(command: str):
-    """
-    Parse an INSERT INTO command and return table name and row values.
-    Example:
-        INSERT INTO users VALUES (1, 'Josh');
-    Returns:
-        table_name: str
-        row: list of values
-    """
-    command = command.strip().rstrip(";")
-
-    into_idx   = command.upper().index("INTO")
-    rest       = command[into_idx + 4:]
-    values_idx = rest.upper().index("VALUES")
-    table_name = rest[:values_idx].strip()
-    values_part = rest[values_idx + 6:].strip().strip("()").strip()
-
-    row = []
-    for val in _split_values(values_part):
-        val = val.strip()
-        row.append(_parse_value(val))
-    return table_name, row
+    """Return (table_name, row_values)."""
+    return WriteParser(command.strip().rstrip(";"), _parse_value).insert()
 
 
 def _split_values(values_part: str) -> list:
@@ -362,96 +344,20 @@ def parse_select(command: str):
 
 
 def parse_delete(command: str):
-    """
-    Parse a DELETE FROM command and return table name and conditions.
-    DELETE requires a WHERE clause.
-    """
-    command  = command.strip().rstrip(";")
-    from_idx = command.upper().index("FROM")
-    rest     = command[from_idx + 4:]
-
-    if "WHERE" not in rest.upper():
-        raise ValueError("DELETE requires a WHERE clause.")
-
-    where_idx  = rest.upper().index("WHERE")
-    table_name = rest[:where_idx].strip()
-    where_part = rest[where_idx + 5:]
-    conditions = parse_conditions(where_part)
-
-    return table_name, conditions
+    """Return (table_name, conditions). DELETE requires a WHERE clause."""
+    parser = WriteParser(command.strip().rstrip(";"), _parse_value)
+    table, where = parser.delete()
+    return table, parse_conditions(where)
 
 
 def parse_update(command: str):
     """
-    Parse an UPDATE command and return table name, assignments, and conditions.
-
-    Assignments are (column, value) tuples. If the right-hand side is an
-    arithmetic expression on the same column being assigned (e.g.
-    salary = salary + 5000), value is instead a dict
-    {"type": "arithmetic", "op": op, "operand": operand_value},
-    resolved against each row's current value at update time.
+    Return (table_name, assignments, conditions). Self-referencing arithmetic
+    becomes {"type": "arithmetic", ...}, resolved per row at update time.
     """
-    command    = command.strip().rstrip(";")
-    update_idx = command.upper().index("UPDATE")
-    rest       = command[update_idx + 6:]
-
-    set_idx    = rest.upper().index("SET")
-    table_name = rest[:set_idx].strip()
-    set_rest   = rest[set_idx + 3:]
-
-    if "WHERE" not in set_rest.upper():
-        raise ValueError("UPDATE requires a WHERE clause.")
-
-    where_idx  = set_rest.upper().index("WHERE")
-    set_part   = set_rest[:where_idx]
-    where_part = set_rest[where_idx + 5:]
-
-    assignments = []
-    arith_ops   = ["+", "-", "*", "/", "%"]
-
-    for assignment in _split_values(set_part):
-        col, _, raw_value = assignment.partition("=")
-        col       = col.strip().lower()
-        raw_value = raw_value.strip()
-
-        arithmetic = None
-
-        if raw_value.lower().startswith(col + " "):
-            # self-referential arithmetic, e.g. salary = salary + amount
-            # resolved per row at update time against the current value
-            remainder = raw_value[len(col):].strip()
-            for op in arith_ops:
-                if remainder.startswith(op):
-                    operand_str = remainder[len(op):].strip()
-                    arithmetic  = {
-                        "type": "arithmetic",
-                        "op": op,
-                        "operand": _parse_value(operand_str)
-                    }
-                    break
-        else:
-            # literal arithmetic, e.g. salary = 50000 + 1000
-            # both sides are known now, so evaluate immediately
-            for op in arith_ops:
-                token = f" {op} "
-                if token in raw_value:
-                    left_str, _, right_str = raw_value.partition(token)
-                    left_val  = _parse_value(left_str.strip())
-                    right_val = _parse_value(right_str.strip())
-                    if isinstance(left_val, (int, float)) and isinstance(right_val, (int, float)):
-                        if op == "+": raw_value = str(left_val + right_val)
-                        elif op == "-": raw_value = str(left_val - right_val)
-                        elif op == "*": raw_value = str(left_val * right_val)
-                        elif op == "/": raw_value = str(left_val / right_val)
-                        elif op == "%": raw_value = str(left_val % right_val)
-                    break
-
-        value = arithmetic if arithmetic is not None else _parse_value(raw_value)
-        assignments.append((col, value))
-
-    conditions = parse_conditions(where_part)
-
-    return table_name, assignments, conditions
+    parser = WriteParser(command.strip().rstrip(";"), _parse_value)
+    table, assignments, where = parser.update()
+    return table, assignments, parse_conditions(where)
 
 
 def parse_create_index(command: str):

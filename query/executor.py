@@ -149,46 +149,36 @@ class QueryExecutor:
                     reverse=(direction == "DESC")
                 )
 
-        # Apply LIMIT
+        selected = plan.get("selected_columns", ["*"])
+        if selected == ["*"]:
+            names = all_col_names
+        else:
+            names = []
+            for col in selected:
+                resolved = self._resolve_col(col, column_index, left_prefix, right_prefix)
+                if resolved not in column_index:
+                    raise ValueError(f"Column '{col}' does not exist in join result.")
+                names.append(resolved)
+            joined = [[row[column_index[n]] for n in names] for row in joined]
+
+        if plan.get("distinct"):
+            deduped = []
+            for row in joined:
+                if row not in deduped:
+                    deduped.append(row)
+            joined = deduped
+
         limit = plan.get("limit")
         if limit is not None:
             joined = joined[:limit]
 
-        # Apply DISTINCT
-        if plan.get("distinct"):
-            seen, deduped = [], []
-            for row in joined:
-                if row not in seen:
-                    seen.append(row)
-                    deduped.append(row)
-            joined = deduped
-
-        # Apply column projection
-        selected_columns = plan.get("selected_columns", ["*"])
-        if selected_columns == ["*"]:
-            return joined, all_col_names, column_index
-
-        projected_names = []
-        for col in selected_columns:
-            resolved = self._resolve_col(col, column_index, left_prefix, right_prefix)
-            if resolved not in column_index:
-                raise ValueError(f"Column '{col}' does not exist in join result.")
-            projected_names.append(resolved)
-
-        projected_index = {name: i for i, name in enumerate(projected_names)}
-
-        projected_rows = [
-            [row[column_index[col]] for col in projected_names]
-            for row in joined
-        ]
-
-        return projected_rows, projected_names, projected_index
+        return joined, names, {n: i for i, n in enumerate(names)}
 
     def _inner(self, left_rows, right_rows, on_left_idx, on_right_idx):
         result = []
         for left_row in left_rows:
             for right_row in right_rows:
-                if left_row[on_left_idx] == right_row[on_right_idx]:
+                if self._same(left_row[on_left_idx], right_row[on_right_idx]):
                     result.append(list(left_row) + list(right_row))
         return result
 
@@ -197,7 +187,7 @@ class QueryExecutor:
         for left_row in left_rows:
             matched = False
             for right_row in right_rows:
-                if left_row[on_left_idx] == right_row[on_right_idx]:
+                if self._same(left_row[on_left_idx], right_row[on_right_idx]):
                     result.append(list(left_row) + list(right_row))
                     matched = True
             if not matched:
@@ -211,7 +201,7 @@ class QueryExecutor:
             matched = False
             for left_row in left_rows:
                # print(f"    comparing left[{on_left_idx}]={left_row[on_left_idx]} right[{on_right_idx}]={right_row[on_right_idx]}")
-                if left_row[on_left_idx] == right_row[on_right_idx]:
+                if self._same(left_row[on_left_idx], right_row[on_right_idx]):
                     result.append(list(left_row) + list(right_row))
                     matched = True
             if not matched:
@@ -229,7 +219,7 @@ class QueryExecutor:
         for left_row in left_rows:
             matched = False
             for i, right_row in enumerate(right_rows):
-                if left_row[on_left_idx] == right_row[on_right_idx]:
+                if self._same(left_row[on_left_idx], right_row[on_right_idx]):
                     result.append(list(left_row) + list(right_row))
                     matched_right.add(i)
                     matched = True
@@ -248,6 +238,10 @@ class QueryExecutor:
             for left_row in left_rows
             for right_row in right_rows
         ]
+
+    @staticmethod
+    def _same(left, right):
+        return left is not None and left == right
 
     def _matches(self, row, conditions, column_index):
         for condition in conditions:

@@ -35,103 +35,105 @@ class Expression:
         """
         ctype = condition["type"]
 
-        if ctype == "and":
-            return (
-                Expression.evaluate(condition["left"], row, column_index) and
-                Expression.evaluate(condition["right"], row, column_index)
-            )
-
-        if ctype == "or":
-            return (
-                Expression.evaluate(condition["left"], row, column_index) or
-                Expression.evaluate(condition["right"], row, column_index)
-            )
+        if ctype in ("and", "or"):
+            results = (Expression.evaluate(condition["left"], row, column_index),
+                       Expression.evaluate(condition["right"], row, column_index))
+            decisive = ctype == "or"
+            if decisive in results:
+                return decisive
+            return None if None in results else not decisive
 
         if ctype == "not":
-            return not Expression.evaluate(condition["condition"], row, column_index)
+            result = Expression.evaluate(condition["condition"], row, column_index)
+            return None if result is None else not result
 
         if ctype == "exists":
             return len(condition["rows"]) > 0
 
-        if ctype == "any_all":
-
-            col_idx    = column_index.get(condition["column"])
-            cell_value = row[col_idx]   
-
-            cell_value = row[col_idx]
-            op         = condition["op"]
-            qualifier  = condition["qualifier"]
-            results    = [Expression._compare(cell_value, op, v) for v in condition["values"]]
-            return any(results) if qualifier == "ANY" else all(results)
-
-
-        col     = condition["column"]
-        col_idx = column_index.get(col)
-
-        if col_idx is None:
-            col_idx = column_index.get(col.split(".")[-1])
-
+        col = condition["column"]
+        col_idx = Expression._find(col, column_index)
         if col_idx is None:
             raise ValueError(f"Column '{col}' does not exist.")
-
-        cell_value = row[col_idx]
+        cell = row[col_idx]
 
         if ctype == "is_null":
-            result = cell_value is None
-            return result if not condition.get("negated") else not result
+            return (cell is None) != bool(condition.get("negated"))
 
-        if ctype == "like":
-            if not isinstance(cell_value, str):
-                return False
-            pattern = Expression._like_to_regex(condition["pattern"])
-            return bool(re.fullmatch(pattern, cell_value, re.IGNORECASE))
+        if ctype == "any_all":
+            results = [Expression._compare(cell, condition["op"], v)
+                       for v in condition["values"]]
+            decisive = condition["qualifier"] == "ANY"
+            if decisive in results:
+                return decisive
+            return None if None in results else not decisive
 
         if ctype == "in":
-            return cell_value in condition["values"]
+            values = condition["values"]
+            if not values:
+                return False
+            if cell is None:
+                return None
+            if cell in values:
+                return True
+            return None if None in values else False
+
+        if cell is None:
+            return None
+
+        if ctype == "like":
+            if not isinstance(cell, str):
+                return False
+            pattern = Expression._like_to_regex(condition["pattern"])
+            return bool(re.fullmatch(pattern, cell, re.IGNORECASE))
 
         if ctype == "between":
-            return condition["low"] <= cell_value <= condition["high"]
+            low, high = condition["low"], condition["high"]
+            if low is None or high is None:
+                return None
+            return low <= cell <= high
 
         if ctype == "simple":
-            op    = condition["op"]
-            value = condition["value"]
-
-            # Apply arithmetic to cell value if specified
+            op, value = condition["op"], condition["value"]
+            if condition.get("value_is_name"):  # unquoted word: maybe a column
+                other = Expression._find(value, column_index)
+                if other is not None:
+                    value = row[other]
             if "arithmetic" in condition:
-                cell_value = Expression._apply_arithmetic(
-                    cell_value,
-                    condition["arithmetic"]["op"],
-                    condition["arithmetic"]["operand"]
-                )
-
-            if op in ("=",):
-                return cell_value == value
-            if op in ("!=", "<>"):
-                return cell_value != value
-            if op == ">":
-                return cell_value > value
-            if op == "<":
-                return cell_value < value
-            if op == ">=":
-                return cell_value >= value
-            if op == "<=":
-                return cell_value <= value
-
-            # Bitwise comparisons
+                cell = Expression._apply_arithmetic(
+                    cell, condition["arithmetic"]["op"],
+                    condition["arithmetic"]["operand"])
+            if op in Expression.COMPARISON_OPS:
+                return Expression._compare(cell, op, value)
+            if value is None:
+                return None
             if op == "&":
-                return bool(cell_value & value)
+                return bool(cell & value)
             if op == "|":
-                return bool(cell_value | value)
+                return bool(cell | value)
             if op == "^":
-                return bool(cell_value ^ value)
+                return bool(cell ^ value)
             if op == "<<":
-                return bool(cell_value << value)
+                return bool(cell << value)
             if op == ">>":
-                return bool(cell_value >> value)
-       
-
+                return bool(cell >> value)
 
         raise ValueError(f"Unknown condition type: {ctype}")
+
+    @staticmethod
+    def _find(name, column_index):
+        """Position of a column, allowing unqualified names in join results."""
+        if name in column_index:
+            return column_index[name]
+        bare = name.split(".")[-1]
+        if bare in column_index:
+            return column_index[bare]
+        if "." in name:
+            return None
+        matches = [i for key, i in column_index.items()
+                   if key.split(".")[-1] == name]
+        if len(matches) > 1:
+            raise ValueError(f"Column '{name}' is ambiguous.")
+        return matches[0] if matches else None
 
     @staticmethod
     def _apply_arithmetic(value, op: str, operand):
@@ -176,7 +178,9 @@ class Expression:
     
 
     @staticmethod
-    def _compare(left, op: str, right) -> bool:
+    def _compare(left, op: str, right):
+        if left is None or right is None:
+            return None
         if op in ("=",):   return left == right
         if op in ("!=", "<>"): return left != right
         if op == ">":  return left > right

@@ -435,6 +435,8 @@ class Table:
                 continue
 
             cell   = row[column_index[col]]
+            if cell is None:
+                continue  # SQL: an unknown CHECK result passes
             passed = False
 
             if op == ">"  and cell > value:  passed = True
@@ -1178,6 +1180,8 @@ class Table:
                 len(conditions) == 1
                 and conditions[0].get("type") == "simple"
                 and conditions[0].get("op") == "="
+                and not conditions[0].get("value_is_name")
+                and conditions[0].get("value") is not None
             ):
                 col = conditions[0]["column"].split(".")[-1]
                 val = conditions[0]["value"]
@@ -1204,11 +1208,8 @@ class Table:
                     reverse=(direction == "DESC")
                 )
 
-        if limit is not None:
-            filtered_rows = filtered_rows[:limit]
-
         if selected_columns == ["*"]:
-            projected = filtered_rows
+            projected = list(filtered_rows)
         else:
             projected = [
                 [row[column_index[col.split(".")[-1]]] for col in selected_columns]
@@ -1216,17 +1217,13 @@ class Table:
             ]
 
         if distinct:
-            seen   = []
             result = []
             for row in projected:
-                if row not in seen:
-                    seen.append(row)
+                if row not in result:
                     result.append(row)
-            return result
+            projected = result
 
-        return projected
-
-
+        return projected if limit is None else projected[:limit]
 
     def select_aggregate(self, selected_columns: list, conditions: list,
                         group_by: list, having: list = None):
@@ -1253,6 +1250,9 @@ class Table:
                 groups[key] = []
             groups[key].append(row)
 
+        if not group_by and not groups:
+            groups[()] = []  # COUNT over no rows is still one row
+
         result = []
         for key, group_rows in groups.items():
             output_row = []
@@ -1276,7 +1276,8 @@ class Table:
                 elif upper.startswith("SUM("):
                     inner = col_expr[4:].rstrip(")").strip().lower()
                     idx   = column_index[inner]
-                    output_row.append(sum(r[idx] for r in group_rows if r[idx] is not None))
+                    vals  = [r[idx] for r in group_rows if r[idx] is not None]
+                    output_row.append(sum(vals) if vals else None)
 
                 elif upper.startswith("AVG("):
                     inner  = col_expr[4:].rstrip(")").strip().lower()

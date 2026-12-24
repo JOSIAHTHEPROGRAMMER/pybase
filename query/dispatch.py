@@ -10,6 +10,9 @@ from query.sql_parser import (
 )
 from query.planner import QueryPlanner
 from query.executor import QueryExecutor
+from query.expression import Expression
+from core.table import Table
+from types import SimpleNamespace
 from query.utils import _has_aggregate
 
 
@@ -51,26 +54,50 @@ def _select_rows_and_columns(sql: str, db):
     t, sc, c, o, l, d, g, h, j, am = parse_select(sql)
 
     if t in db.views:
+        if sc != ["*"] or c or o or l is not None or d or g or h or j:
+            raise ValueError(
+                f"Only SELECT * FROM {t} is supported on views for now.")
         t, sc, c, o, l, d, g, h, j, am = parse_select(db.views[t])
 
     resolve_subqueries(c, db)
+    grouped = bool(g) or _has_aggregate(sc)
 
-    if j:
+    if j and not grouped:
         plan = QueryPlanner.build(j, sc, c, o, l, d)
         rows, col_names, _ = QueryExecutor(db).execute(plan)
         return rows, col_names
 
-    table = db.get_table(t)
-
-    if g or _has_aggregate(sc):
-        rows = table.select_aggregate(sc, c, g, h)
+    if j:  # join first, then group the joined rows
+        plan = QueryPlanner.build(j, ["*"], c, [], None, False)
+        joined, names, index = QueryExecutor(db).execute(plan)
+        bare = [n.split(".")[-1] for n in names]
+        index.update({b: i for i, b in enumerate(bare) if bare.count(b) == 1})
+        source = SimpleNamespace(
+            rows=joined, _build_column_index=lambda: index,
+            _matches_conditions=lambda row, conds, idx: all(
+                Expression.evaluate(x, row, idx) for x in conds))
+        rows = Table.select_aggregate(source, sc, [], g, h)
     else:
-        rows = table.select_advanced(sc, c, o, l, distinct=d)
+        table = db.get_table(t)
+        if grouped:
+            rows = table.select_aggregate(sc, c, g, h)
+        else:
+            rows = table.select_advanced(sc, c, o, l, distinct=d)
 
     if sc == ["*"]:
         col_names = [col[0] for col in table.columns]
     else:
         col_names = [am.get(col, col) for col in sc]
+
+    if grouped:
+        for col, direction in reversed(o or []):
+            name = am.get(col, col)
+            if name not in col_names:
+                raise ValueError(f"ORDER BY '{col}' must be in the SELECT list.")
+            i = col_names.index(name)
+            rows.sort(key=lambda r: (r[i] is None, r[i]), reverse=direction == "DESC")
+        if l is not None:
+            rows = rows[:l]
 
     return rows, col_names
 

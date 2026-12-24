@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from query.utils import _has_aggregate
@@ -123,16 +124,31 @@ def _parse_single_condition(part: str) -> dict:
         LIKE pattern
         Standard comparison and bitwise operators
     """
+    part = part.strip()
     upper = part.upper()
 
+    if upper.startswith("NOT "):
+        return {"type": "not", "condition": _parse_single_condition(part[4:])}
+
+    if part.startswith("(") and part.endswith(")"):
+        return _wrap(parse_conditions(_unwrap(part)))
+
+    negated = re.match(r"(?is)^([\w.]+)\s+NOT\s+((?:IN|LIKE|BETWEEN)\b.*)$", part)
+    if negated:
+        return {"type": "not", "condition": _parse_single_condition(
+            f"{negated[1]} {negated[2]}")}
+
+    if re.search(r"(?i)(=|<|>)\s*\(\s*SELECT\b", part) and not re.search(r"(?i)\b(ANY|ALL)\s*\(", part):
+        raise ValueError("Comparing with a subquery is not supported yet. Use IN, ANY or ALL.")
+
     if upper.startswith("EXISTS"):
-        inner = part[6:].strip().strip("()")
+        inner = _unwrap(part[6:])
         return {"type": "exists", "subquery": inner}
 
     if " IN " in upper and "SELECT" in upper:
         in_idx = upper.index(" IN ")
         col    = part[:in_idx].strip().lower()
-        inner  = part[in_idx + 4:].strip().strip("()")
+        inner  = _unwrap(part[in_idx + 4:])
         return {"type": "subquery_in", "column": col, "subquery": inner}
 
     for qualifier in ("ANY", "ALL"):
@@ -141,7 +157,7 @@ def _parse_single_condition(part: str) -> dict:
             if token in upper:
                 idx  = upper.index(token)
                 col  = part[:idx].strip().lower()
-                inner = part[idx + len(token):].strip().strip("()")
+                inner = _unwrap(part[idx + len(token):])
                 return {
                     "type":      "any_all",
                     "column":    col,
@@ -206,6 +222,10 @@ def _parse_single_condition(part: str) -> dict:
             cond = {"type": "simple", "column": col, "op": op, "value": value}
             if arithmetic:
                 cond["arithmetic"] = arithmetic
+            word = right.strip()
+            if (re.fullmatch(r"[A-Za-z_][\w.]*", word)
+                    and word.upper() not in ("NULL", "TRUE", "FALSE")):
+                cond["value_is_name"] = True
 
             return cond
 
@@ -638,6 +658,13 @@ def parse_select(command: str):
     Clause extraction order: LIMIT first, then ORDER BY, then WHERE.
     """
     command = command.strip().rstrip(";")
+    if re.search(r"(?is)\bFROM\s*\(", command):
+        raise ValueError("Subqueries in FROM are not supported yet.")
+    head = re.split(r"(?i)\bFROM\b", command)[0]
+    if re.search(r"(?i)\(\s*SELECT\b|\bCASE\b|\bOVER\s*\(", head):
+        raise ValueError("Subqueries, CASE and window functions in SELECT are not supported yet.")
+    if re.search(r"(?i)\bOFFSET\s+\d", command):
+        raise ValueError("OFFSET is not supported yet.")
     join = _parse_join(command)
 
     if join:
@@ -839,33 +866,50 @@ def parse_create_index(command: str):
     return table_name, column_names
 
 
+def _unwrap(text: str) -> str:
+    """Remove exactly one pair of outer parentheses."""
+    text = text.strip()
+    if text.startswith("(") and text.endswith(")"):
+        return text[1:-1].strip()
+    return text
+
+
+def _check_not_correlated(sql: str, table: str):
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", "''", sql).lower()
+    names = {table.lower().split()[0]}
+    names.update(re.findall(r"\b(?:from|join)\s+\w+\s+(?:as\s+)?(\w+)", bare))
+    for prefix in re.findall(r"\b([a-z_]\w*)\.[a-z_]", bare):
+        if prefix not in names:
+            raise ValueError("Correlated subqueries are not supported yet.")
+
+
 def resolve_subqueries(conditions: list, db):
     for cond in conditions:
         ctype = cond.get("type")
         if ctype in ("and", "or"):
-            resolve_subqueries([cond["left"]], db)
-            resolve_subqueries([cond["right"]], db)
+            resolve_subqueries([cond["left"], cond["right"]], db)
         elif ctype == "not":
             resolve_subqueries([cond["condition"]], db)
-        elif ctype == "exists":
-            t, sc, c, o, l, d, g, h, j, am = parse_select(cond["subquery"])
+        elif "subquery" in cond:
+            sql = cond.pop("subquery")
+            t, sc, c, o, l, d, g, h, j, am = parse_select(sql)
+            if j or t in db.views:
+                raise ValueError("Joins and views inside subqueries are not supported yet.")
+            _check_not_correlated(sql, t)
+            resolve_subqueries(c, db)  # nested subqueries, innermost first
             table = db.get_table(t)
-            rows = table.select_aggregate(sc, c, g, h) if (g or _has_aggregate(sc)) else table.select_advanced(sc, c, o, l, distinct=d)
-            cond["rows"] = rows
-            del cond["subquery"]
-        elif ctype == "subquery_in":
-            t, sc, c, o, l, d, g, h, j, am = parse_select(cond["subquery"])
-            table = db.get_table(t)
-            rows = table.select_aggregate(sc, c, g, h) if (g or _has_aggregate(sc)) else table.select_advanced(sc, c, o, l, distinct=d)
-            cond["values"] = [row[0] if isinstance(row, list) else row for row in rows]
-            cond["type"] = "in"
-            del cond["subquery"]
-        elif ctype == "any_all":
-            t, sc, c, o, l, d, g, h, j, am = parse_select(cond["subquery"])
-            table = db.get_table(t)
-            rows = table.select_aggregate(sc, c, g, h) if (g or _has_aggregate(sc)) else table.select_advanced(sc, c, o, l, distinct=d)
-            cond["values"] = [row[0] if isinstance(row, list) else row for row in rows]
-            del cond["subquery"]
+            if g or _has_aggregate(sc):
+                rows = table.select_aggregate(sc, c, g, h)
+            else:
+                rows = table.select_advanced(sc, c, o, l, distinct=d)
+            if ctype == "exists":
+                cond["rows"] = rows
+            else:
+                if rows and len(rows[0]) != 1:
+                    raise ValueError("A subquery here must return one column.")
+                cond["values"] = [row[0] for row in rows]
+                if ctype == "subquery_in":
+                    cond["type"] = "in"
 
 
 def parse_alter_table(command: str):

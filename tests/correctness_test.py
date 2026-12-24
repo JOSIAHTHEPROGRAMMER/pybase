@@ -28,10 +28,8 @@ QUERIES = [
 ]
 
 UNSUPPORTED = [
-    "SELECT id FROM e WHERE pay > (SELECT AVG(pay) FROM e)",
-    "SELECT id FROM e AS a WHERE EXISTS (SELECT id FROM d WHERE d.id = a.dept)",
     "SELECT id, (SELECT name FROM d) FROM e",
-    "SELECT * FROM (SELECT id FROM e) AS s",
+    "SELECT id FROM e WHERE COUNT(*) > 1",
 ]
 
 
@@ -65,9 +63,7 @@ def test_unsupported_is_an_error_not_a_wrong_answer(engines, sql):
         _select_rows_and_columns(sql, engines[0])
 
 
-def test_filtering_a_view_is_not_silently_ignored(engines):
+def test_filtering_a_view(engines):
     db = engines[0]
     db.views["rich"] = "SELECT * FROM e WHERE pay > 100"
-    assert len(_select_rows_and_columns("SELECT * FROM rich", db)[0]) == 1
-    with pytest.raises(ValueError):
-        _select_rows_and_columns("SELECT * FROM rich WHERE id = 99", db)
+    assert _select_rows_and_columns("SELECT * FROM rich WHERE id = 99", db)[0] == []

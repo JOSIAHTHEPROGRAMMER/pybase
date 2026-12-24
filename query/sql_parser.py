@@ -402,21 +402,16 @@ def resolve_subqueries(conditions: list, db):
         elif ctype == "not":
             resolve_subqueries([cond["condition"]], db)
         elif "subquery" in cond:
+            from query.engine import Engine  # here to avoid an import cycle
+
             sql = cond.pop("subquery")
-            t, sc, c, o, l, d, g, h, j, am = parse_select(sql)
-            if j or t in db.views:
-                raise ValueError("Joins and views inside subqueries are not supported yet.")
-            _check_not_correlated(sql, t)
-            resolve_subqueries(c, db)  # nested subqueries, innermost first
-            table = db.get_table(t)
-            if g or _has_aggregate(sc):
-                rows = table.select_aggregate(sc, c, g, h)
-            else:
-                rows = table.select_advanced(sc, c, o, l, distinct=d)
+            source = re.search(r"(?i)\bFROM\s+(\w+)", sql)
+            _check_not_correlated(sql, source[1] if source else "")
+            names, rows = Engine(db).query(sql)
             if ctype == "exists":
                 cond["rows"] = rows
             else:
-                if rows and len(rows[0]) != 1:
+                if len(names) != 1:
                     raise ValueError("A subquery here must return one column.")
                 cond["values"] = [row[0] for row in rows]
                 if ctype == "subquery_in":

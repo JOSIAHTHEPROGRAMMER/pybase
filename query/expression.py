@@ -37,6 +37,20 @@ class Expression:
         """
         ctype = condition["type"]
 
+        if "subquery" in condition:
+            names, rows = expressions.subquery_result(
+                condition["subquery"], row, column_index)
+            resolved = {k: v for k, v in condition.items() if k != "subquery"}
+            if ctype == "exists":
+                resolved["rows"] = rows
+            else:
+                if len(names) != 1:
+                    raise ValueError("A subquery here must return one column.")
+                resolved["values"] = [r[0] for r in rows]
+                if ctype == "subquery_in":
+                    resolved["type"] = ctype = "in"
+            condition = resolved
+
         if ctype in ("and", "or"):
             results = (Expression.evaluate(condition["left"], row, column_index),
                        Expression.evaluate(condition["right"], row, column_index))
@@ -134,7 +148,12 @@ class Expression:
     def _find(name, column_index):
         """Position of a column, allowing unqualified names in join results."""
         if name in column_index:
-            return column_index[name]
+            position = column_index[name]
+            if position < 0:
+                raise ValueError(f"Column '{name}' is ambiguous.")
+            return position
+        if getattr(column_index, "strict", False):
+            return None
         bare = name.split(".")[-1]
         if bare in column_index:
             return column_index[bare]

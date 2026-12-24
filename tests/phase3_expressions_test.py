@@ -75,7 +75,6 @@ def test_date_functions(tmp_path):
 @pytest.mark.parametrize("sql", [
     "SELECT NOPE(id) FROM e",
     "SELECT CASE WHEN id = 1 THEN 2 FROM e",
-    "SELECT COALESCE(SUM(pay), 0) FROM e",
 ])
 def test_clear_errors(engines, sql):
     with pytest.raises(ValueError):

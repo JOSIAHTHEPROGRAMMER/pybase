@@ -11,6 +11,10 @@ from query.sql_parser import (
 from query.planner import QueryPlanner
 import re
 from query import expressions
+from datetime import datetime
+from decimal import Decimal
+from query.engine import Engine
+from query.importer import _clean, _infer, import_tables
 from query.executor import QueryExecutor
 from query.select_parser import split_offset
 from query.sql_parser import _parse_value
@@ -51,128 +55,42 @@ def _substitute_params(statement: str, params: list, args: list) -> str:
     return statement
 
 
-def _select_rows_and_columns(sql: str, db):
-    """
-    Parse and run a single SELECT statement, resolving views, subqueries,
-    joins, and group by/aggregate as needed. Returns (rows, col_names).
-    """
-    sql, offset = split_offset(sql)
-    t, sc, c, o, l, d, g, h, j, am = parse_select(sql)
-
-    if t in db.views:
-        if sc != ["*"] or c or o or l is not None or d or g or h or j:
-            raise ValueError(
-                f"Only SELECT * FROM {t} is supported on views for now.")
-        t, sc, c, o, l, d, g, h, j, am = parse_select(db.views[t])
-
-    resolve_subqueries(c, db)
-    grouped = bool(g) or _has_aggregate(sc)
-    computed = (any(not PLAIN.fullmatch(x) for x in sc)
-                or any(not PLAIN.fullmatch(col) for col, _ in o or []))
-
-    if computed:
-        if grouped or t in db.views:
-            raise ValueError("Expressions can't be combined with aggregates "
-                             "or views yet.")
-        return _select_expressions(t, sc, c, o, l, d, j, am, offset, db)
-
-    if offset:  # fetch enough rows, then drop the first ones
-        limit, l = l, None
+def _select_rows_and_columns(command: str, db):
+    names, rows = Engine(db).query(command)
+    return [list(r) for r in rows], names
 
 
-    if j and not grouped:
-        plan = QueryPlanner.build(j, sc, c, o, l, d)
-        rows, col_names, _ = QueryExecutor(db).execute(plan)
-        if offset:
-            rows = rows[offset:] if limit is None else rows[offset:offset + limit]
-        return rows, col_names
-
-    if j:  # join first, then group the joined rows
-        plan = QueryPlanner.build(j, ["*"], c, [], None, False)
-        joined, names, index = QueryExecutor(db).execute(plan)
-        bare = [n.split(".")[-1] for n in names]
-        index.update({b: i for i, b in enumerate(bare) if bare.count(b) == 1})
-        source = SimpleNamespace(
-            rows=joined, _build_column_index=lambda: index,
-            _matches_conditions=lambda row, conds, idx: all(
-                Expression.evaluate(x, row, idx) for x in conds))
-        rows = Table.select_aggregate(source, sc, [], g, h)
+def _table_from_query(db, name, sql, create):
+    """CREATE TABLE ... AS and INSERT INTO ... SELECT. All rows or none."""
+    names, rows = _select_rows_and_columns(sql, db)[::-1]
+    if create:
+        if name in db.tables or name in db.views:
+            raise ValueError(f"'{name}' already exists.")
+        columns, types = [], []
+        for i, column in enumerate(names):
+            base = column_name = _clean(column.replace(".", "_"), f"col{i + 1}")
+            n = 2
+            while column_name in columns:
+                column_name, n = f"{base}_{n}", n + 1
+            columns.append(column_name)
+            kinds = {type(r[i]) for r in rows if r[i] is not None}
+            types.append("money" if kinds == {Decimal} else
+                         "datetime" if kinds == {datetime} else
+                         _infer([r[i] for r in rows])[0])
     else:
-        table = db.get_table(t)
-        if grouped:
-            rows = table.select_aggregate(sc, c, g, h)
-        else:
-            rows = table.select_advanced(sc, c, o, l, distinct=d)
-
-    if sc == ["*"]:
-        col_names = [col[0] for col in table.columns]
-    else:
-        col_names = [am.get(col, col) for col in sc]
-
-    if grouped:
-        for col, direction in reversed(o or []):
-            name = am.get(col, col)
-            if name not in col_names:
-                raise ValueError(f"ORDER BY '{col}' must be in the SELECT list.")
-            i = col_names.index(name)
-            rows.sort(key=lambda r: (r[i] is None, r[i]), reverse=direction == "DESC")
-        if l is not None:
-            rows = rows[:l]
-
-    if offset:
-        rows = rows[offset:] if limit is None else rows[offset:offset + limit]
-
-    return rows, col_names
-
-
-PLAIN = re.compile(r"\*|[\w.]+|(count|sum|avg|min|max)\s*\([^()]*\)")
-
-
-def _expression(text):
-    parser = WhereParser(text, _parse_value)
-    node = parser.expression()
-    if parser.pos < len(parser.tokens):
-        raise ValueError(f"Cannot read the expression: {text}")
-    return node
-
-
-def _select_expressions(t, sc, c, o, l, d, j, am, offset, db):
-    """SELECT with computed columns or computed ORDER BY."""
-    if j:
-        plan = QueryPlanner.build(j, ["*"], c, [], None, False)
-        source, names, index = QueryExecutor(db).execute(plan)
-    else:
-        table = db.get_table(t)
-        names = [name for name, _ in table.columns]
-        index = {name: i for i, name in enumerate(names)}
-        source = [r for r in table.rows
-                  if all(Expression.evaluate(x, r, index) for x in c)]
-
-    nodes, headers = [], []
-    for item in sc:
-        if item == "*":
-            nodes += [("col", n) for n in names]
-            headers += names
-        else:
-            nodes.append(_expression(item))
-            headers.append(am.get(item, item))
-
-    for column, direction in reversed(o or []):
-        node = _expression(column)
-        def key(row, node=node):
-            found = expressions.value(node, row, index)
-            return (found is None, found)
-        source = sorted(source, key=key, reverse=direction == "DESC")
-
-    rows = [[expressions.value(n, r, index) for n in nodes] for r in source]
-    if d:
-        unique = []
-        for row in rows:
-            if row not in unique:
-                unique.append(row)
-        rows = unique
-    rows = rows[offset:]
-    return (rows if l is None else rows[:l]), headers
+        if name not in db.tables:
+            raise ValueError(f"Table '{name}' does not exist.")
+        columns = [c for c, _ in db.tables[name].columns]
+        types = [t for _, t in db.tables[name].columns]
+        if len(names) != len(columns):
+            raise ValueError(f"'{name}' has {len(columns)} columns but the "
+                             f"query returns {len(names)}.")
+    plan = {"name": name, "columns": columns, "types": types, "rows": rows}
+    _, errors = import_tables(db, [plan])
+    if errors:  # a new table must not be left half filled
+        db.drop_table(name)
+        raise ValueError(errors[0])
+    return len(rows)
 
 
 def _execute_set_operation(set_op, db):
@@ -235,7 +153,21 @@ def execute_statement(command: str, db, on_result, confirm=None,
     cmd_upper = command.upper()
 
     try:
-        if cmd_upper == "BEGIN":
+        create = re.match(r"(?is)^CREATE\s+TABLE\s+(\w+)\s+AS\s+(.+)$", command)
+        insert = re.match(r"(?is)^INSERT\s+INTO\s+(\w+)\s+((?:SELECT|WITH)\b.+)$",
+                          command)
+        if create or insert:
+            match = create or insert
+            name = match[1].lower()
+            count = _table_from_query(db, name, match[2], create=bool(create))
+            on_schema_change()
+            on_result([], [], f"{count} row(s) added to '{name}'.")
+
+        elif cmd_upper.startswith("WITH"):
+            rows, col_names = _select_rows_and_columns(command, db)
+            on_result(col_names, rows, f"{len(rows)} row(s) returned.")
+
+        elif cmd_upper == "BEGIN":
             db.begin_transaction()
             on_transaction_change()
             on_result([], [], "Transaction started.")

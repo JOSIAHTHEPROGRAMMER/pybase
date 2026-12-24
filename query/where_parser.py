@@ -132,6 +132,8 @@ class WhereParser:
             if inner[0] == "lit" and isinstance(inner[1], (int, float)):
                 return ("lit", -inner[1])
             return ("neg", inner)
+        if self._peek() == "(" and self._peek(1) in ("SELECT", "WITH"):
+            return ("subquery", self._subquery())
         if self._accept("("):
             node = self.expression()
             self._expect(")")
@@ -149,7 +151,10 @@ class WhereParser:
 
         if word.upper() in AGGREGATES:  # HAVING COUNT(*): a result column
             self._subquery()
-            return ("col", self.text[start:self.tokens[self.pos - 1][3]].lower())
+            call = self.text[start:self.tokens[self.pos - 1][3]]
+            return ("col", "".join(
+                part if part[:1] in "'\"" else part.lower()
+                for part in re.split(r"""('[^']*'|"[^"]*")""", call)))
 
         name = word.lower()
         if name not in FUNCTIONS and name not in ("coalesce", "nullif"):
@@ -165,8 +170,6 @@ class WhereParser:
         branches = []
         while self._accept("WHEN"):
             condition = self._or()
-            if "subquery" in str(condition):
-                raise ValueError("Subqueries inside CASE are not supported yet.")
             self._expect("THEN")
             branches.append((condition, self.expression()))
         if not branches:
@@ -233,10 +236,6 @@ class WhereParser:
             qualifier = self._take()[1].upper()
             return {"type": "any_all", "column": column, "op": op,
                     "qualifier": qualifier, "subquery": self._subquery()}
-
-        if self._peek() == "(" and self._peek(1) == "SELECT":
-            raise ValueError("Comparing with a subquery is not supported yet. "
-                             "Use IN, ANY or ALL.")
 
         start = self.pos
         right = self.expression()

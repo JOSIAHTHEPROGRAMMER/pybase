@@ -45,6 +45,16 @@ def _arithmetic(op, a, b):
     return a + b if op == "+" else a - b if op == "-" else a * b
 
 
+# Set by the query engine while a SELECT is running
+run_subquery = None
+
+
+def subquery_result(sql, row, index):
+    if run_subquery is None:
+        raise ValueError("This kind of subquery only works inside SELECT.")
+    return run_subquery(sql, row, index)
+
+
 def value(node, row, index):
     """Evaluate an expression node against one row."""
     from query.expression import Expression
@@ -59,6 +69,11 @@ def value(node, row, index):
                 return date.today()
             raise ValueError(f"Column '{node[1]}' does not exist.")
         return row[position]
+    if kind == "subquery":
+        names, rows = subquery_result(node[1], row, index)
+        if len(names) != 1 or len(rows) > 1:
+            raise ValueError("A subquery used as a value must return one value.")
+        return rows[0][0] if rows else None
     if kind == "neg":
         inner = value(node[1], row, index)
         return None if inner is None else -inner

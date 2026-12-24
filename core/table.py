@@ -9,6 +9,8 @@ import os
 import json
 import xml.etree.ElementTree as ET
 import uuid
+from query import expressions
+from query.importer import convert
 
 class Table:
     SUPPORTED_TYPES = {
@@ -1456,6 +1458,9 @@ class Table:
                     )
                 continue
 
+            if isinstance(value, dict) and value.get("type") == "expr":
+                continue  # checked per row, once it has a value
+
             if value is None and col in self.default_values:
                 value = self.default_values[col]
 
@@ -1556,6 +1561,12 @@ class Table:
                             raise ValueError(f"Value {value} out of range for smallint.")
                         if base_type == "tinyint" and not (-128 <= value <= 127):
                             raise ValueError(f"Value {value} out of range for tinyint.")
+
+                    elif isinstance(value, dict) and value.get("type") == "expr":
+                        # read from the old row, as SQL does
+                        value = convert(
+                            expressions.value(value["node"], row, column_index),
+                            column_types[col])
 
                     elif value is None and col in self.default_values:
                         value = self.default_values[col]

@@ -7,12 +7,16 @@
 """
 import re
 
+from query.expressions import FUNCTIONS
+
+AGGREGATES = ("COUNT", "SUM", "AVG", "MIN", "MAX")
+
 TOKEN = re.compile(r"""
     (?P<space>\s+)
   | (?P<string>[xX]'[^']*'|'(?:[^']|'')*'|"(?:[^"]|"")*")
   | (?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)
   | (?P<word>[^\W\d][\w.]*)
-  | (?P<op><>|!=|>=|<=|<<|>>|[=<>&|^+\-*/%(),])
+  | (?P<op>\|\||<>|!=|>=|<=|<<|>>|[=<>&|^+\-*/%(),])
 """, re.VERBOSE)
 
 COMPARISONS = ("=", "!=", "<>", "<", ">", "<=", ">=")
@@ -82,10 +86,17 @@ class WhereParser:
     def _not(self):
         if self._accept("NOT"):
             return {"type": "not", "condition": self._not()}
-        if self._accept("("):
-            node = self._or()
-            self._expect(")")
-            return node
+        if self._peek() == "(":
+            start = self.pos
+            try:  # a bracketed condition, such as (a OR b)
+                self.pos += 1
+                node = self._or()
+                self._expect(")")
+                if self._peek() not in OPERATORS + ("+", "-", "*", "/", "%", "||"):
+                    return node
+            except ValueError:
+                pass
+            self.pos = start  # otherwise a bracketed value, such as (a + 1) * 2
         if self._accept("EXISTS"):
             return {"type": "exists", "subquery": self._subquery()}
         return self._predicate()
@@ -100,14 +111,69 @@ class WhereParser:
         first, last = self.tokens[start], self.tokens[self.pos - 2]
         return self.text[first[2]:last[3]]
 
-    def _column(self) -> str:
+    # ── value expressions ─────────────────────────────────
+    def expression(self):
+        node = self._term()
+        while self._peek() in ("+", "-", "||"):
+            op = self._take()[1]
+            node = ("bin", op, node, self._term())
+        return node
+
+    def _term(self):
+        node = self._factor()
+        while self._peek() in ("*", "/", "%"):
+            op = self._take()[1]
+            node = ("bin", op, node, self._factor())
+        return node
+
+    def _factor(self):
+        if self._accept("-"):
+            inner = self._factor()
+            if inner[0] == "lit" and isinstance(inner[1], (int, float)):
+                return ("lit", -inner[1])
+            return ("neg", inner)
+        if self._accept("("):
+            node = self.expression()
+            self._expect(")")
+            return node
+        if self._accept("CASE"):
+            return self._case()
+
         kind, word, start, _ = self._take()
-        if kind != "word":
-            raise ValueError(f"Expected a column name, found {word!r}.")
-        if self._peek() == "(":  # aggregate in HAVING, e.g. COUNT(*)
+        if kind == "op":
+            raise ValueError(f"Expected a value, found {word!r}.")
+        if kind != "word" or word.upper() in ("NULL", "TRUE", "FALSE"):
+            return ("lit", self.value_of(word))
+        if self._peek() != "(":
+            return ("col", word.lower())
+
+        if word.upper() in AGGREGATES:  # HAVING COUNT(*): a result column
             self._subquery()
-            return self.text[start:self.tokens[self.pos - 1][3]].lower()
-        return word.lower()
+            return ("col", self.text[start:self.tokens[self.pos - 1][3]].lower())
+
+        name = word.lower()
+        if name not in FUNCTIONS and name not in ("coalesce", "nullif"):
+            raise ValueError(f"Unknown function: {word}")
+        self._expect("(")
+        args = [self.expression()]
+        while self._accept(","):
+            args.append(self.expression())
+        self._expect(")")
+        return ("func", name, args)
+
+    def _case(self):
+        branches = []
+        while self._accept("WHEN"):
+            condition = self._or()
+            if "subquery" in str(condition):
+                raise ValueError("Subqueries inside CASE are not supported yet.")
+            self._expect("THEN")
+            branches.append((condition, self.expression()))
+        if not branches:
+            raise ValueError("CASE needs at least one WHEN.")
+        default = self.expression() if self._accept("ELSE") else ("lit", None)
+        self._expect("END")
+        return ("case", branches, default)
 
     def _literal(self):
         """Return (value, is_bare_word)."""
@@ -119,13 +185,20 @@ class WhereParser:
         return self.value_of(sign + word), bare
 
     def _predicate(self):
-        column = self._column()
+        left = self.expression()
+        if self._peek() not in ("IS", "NOT", "IN", "LIKE", "BETWEEN"):
+            return self._comparison(left)
 
-        arithmetic = None
-        if self._peek() in ("+", "-", "*", "/", "%"):
-            op = self._take()[1]
-            arithmetic = {"op": op, "operand": self._literal()[0]}
+        column = left[1] if left[0] == "col" else None
+        node = self._test(column)
+        if column is None:  # e.g. UPPER(name) LIKE 'A%'
+            target = node["condition"] if node["type"] == "not" else node
+            if "subquery" in target:
+                raise ValueError("A subquery needs a plain column before IN.")
+            target["expr"] = left
+        return node
 
+    def _test(self, column):
         if self._accept("IS"):
             negated = self._accept("NOT")
             self._expect("NULL")
@@ -139,11 +212,24 @@ class WhereParser:
         if self._peek() in ("IN", "LIKE", "BETWEEN"):
             return self._membership(column)
 
+        raise ValueError(f"Cannot parse condition: {self.text.strip()!r}")
+
+    def _comparison(self, left):
         op = self._take()[1]
         if op not in OPERATORS:
             raise ValueError(f"Cannot parse condition: {self.text.strip()!r}")
 
+        column, arithmetic = None, None
+        if left[0] == "col":
+            column = left[1]
+        elif (left[0] == "bin" and left[1] != "||" and left[2][0] == "col"
+                and left[3][0] == "lit"):
+            column = left[2][1]
+            arithmetic = {"op": left[1], "operand": left[3][1]}
+
         if self._peek() in ("ANY", "ALL"):
+            if column is None or arithmetic:
+                raise ValueError("ANY and ALL need a plain column.")
             qualifier = self._take()[1].upper()
             return {"type": "any_all", "column": column, "op": op,
                     "qualifier": qualifier, "subquery": self._subquery()}
@@ -152,13 +238,22 @@ class WhereParser:
             raise ValueError("Comparing with a subquery is not supported yet. "
                              "Use IN, ANY or ALL.")
 
-        value, bare = self._literal()
-        condition = {"type": "simple", "column": column, "op": op, "value": value}
-        if arithmetic:
-            condition["arithmetic"] = arithmetic
-        if bare:
-            condition["value_is_name"] = True
-        return condition
+        start = self.pos
+        right = self.expression()
+        bare = right[0] == "col" and self.pos == start + 1
+        if column is not None and (right[0] == "lit" or bare):
+            condition = {"type": "simple", "column": column, "op": op,
+                         "value": self.value_of(self.tokens[start][1]) if bare
+                         else right[1]}
+            if arithmetic:
+                condition["arithmetic"] = arithmetic
+            if bare:
+                condition["value_is_name"] = True
+            return condition
+
+        if op not in COMPARISONS:
+            raise ValueError(f"{op} needs a column and a plain value.")
+        return {"type": "compare", "op": op, "left": left, "right": right}
 
     def _membership(self, column):
         keyword = self._take()[1].upper()

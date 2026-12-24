@@ -32,7 +32,6 @@ UNSUPPORTED = [
     "SELECT id FROM e AS a WHERE EXISTS (SELECT id FROM d WHERE d.id = a.dept)",
     "SELECT id, (SELECT name FROM d) FROM e",
     "SELECT * FROM (SELECT id FROM e) AS s",
-    "SELECT id FROM e ORDER BY id LIMIT 1 OFFSET 1",
 ]
 
 

@@ -33,6 +33,24 @@ def _text(sql, tokens):
     return sql[tokens[0][2]:tokens[-1][3]] if tokens else ""
 
 
+def _lowered(sql, tokens):
+    """Source text with everything except quoted strings lowercased."""
+    text = _text(sql, tokens)
+    return "".join(
+        part if part[:1] in "'\"" else part.lower()
+        for part in re.split(r"""('(?:[^']|'')*'|"(?:[^"]|"")*")""", text))
+
+
+def split_offset(sql):
+    """Return (sql_without_offset, offset)."""
+    sql = sql.strip().rstrip(";")
+    tokens = tokenize(sql)
+    for i, word in _top_level(tokens):
+        if word == "OFFSET" and i == len(tokens) - 2 and tokens[-1][1].isdigit():
+            return sql[:tokens[i][2]].strip(), int(tokens[-1][1])
+    return sql, 0
+
+
 def _split_commas(tokens):
     parts, depth = [[]], 0
     for token in tokens:
@@ -148,8 +166,8 @@ def parse_select_statement(sql, parse_conditions):
     columns = columns[1:] if distinct else columns
     if not columns:
         raise ValueError("SELECT needs at least one column.")
-    if re.search(r"(?i)\(\s*SELECT\b|\bCASE\b|\bOVER\s*\(", _text(sql, columns)):
-        raise ValueError("Subqueries, CASE and window functions in SELECT "
+    if re.search(r"(?i)\(\s*SELECT\b|\bOVER\s*\(", _text(sql, columns)):
+        raise ValueError("Subqueries and window functions in SELECT "
                          "are not supported yet.")
 
     selected, aliases = [], {}
@@ -157,7 +175,7 @@ def parse_select_statement(sql, parse_conditions):
         alias = None
         if len(item) > 2 and item[-2][1].upper() == "AS":
             alias, item = item[-1][1].lower(), item[:-2]
-        name = _text(sql, item).lower()
+        name = _lowered(sql, item)
         selected.append(name)
         if alias:
             aliases[name] = alias
@@ -176,7 +194,7 @@ def parse_select_statement(sql, parse_conditions):
         direction = "ASC"
         if len(item) > 1 and item[-1][1].upper() in ("ASC", "DESC"):
             direction, item = item[-1][1].upper(), item[:-1]
-        column = _text(sql, item).lower()
+        column = _lowered(sql, item)
         column = next((real for real, a in aliases.items() if a == column), column)
         order_by.append((column, direction))
 

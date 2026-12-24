@@ -1,10 +1,8 @@
 """Token-based parsing for INSERT, UPDATE and DELETE."""
-import operator
-
+from query import expressions
 from query.where_parser import WhereParser
 
-ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
-              "/": operator.truediv, "%": operator.mod}
+ARITHMETIC = ("+", "-", "*", "/", "%")
 
 
 class WriteParser(WhereParser):
@@ -59,21 +57,17 @@ class WriteParser(WhereParser):
         column = self._name("a column name").lower()
         self._expect("=")
 
-        # salary = salary + 500 is worked out per row, later
-        if self._peek() == column.upper() and self._peek(1) in ARITHMETIC:
-            self._take()
-            op = self._take()[1]
-            return column, {"type": "arithmetic", "op": op,
-                            "operand": self._literal()[0]}
-
-        value = self._literal()[0]
-        if self._peek() in ARITHMETIC:  # 50000 + 1000 is known now
-            op = self._take()[1]
-            other = self._literal()[0]
-            numbers = (int, float)
-            if not (isinstance(value, numbers) and isinstance(other, numbers)):
-                raise ValueError("Arithmetic in SET needs numbers.")
-            if op in ("/", "%") and other == 0:
-                raise ValueError("Division by zero.")
-            value = ARITHMETIC[op](value, other)
-        return column, value
+        node = self.expression()
+        if node[0] == "lit":
+            return column, node[1]
+        # salary = salary + 500 is worked out per row
+        if (node[0] == "bin" and node[1] in ARITHMETIC
+                and node[2] == ("col", column) and node[3][0] == "lit"):
+            return column, {"type": "arithmetic", "op": node[1],
+                            "operand": node[3][1]}
+        if not expressions.has_column(node):  # 50000 + 1000 is known now
+            result = expressions.value(node, [], {})
+            if result is None:
+                raise ValueError("SET expression has no value (division by zero?).")
+            return column, result
+        return column, {"type": "expr", "node": node}

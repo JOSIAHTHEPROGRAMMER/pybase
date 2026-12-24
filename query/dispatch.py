@@ -9,7 +9,12 @@ from query.sql_parser import (
     _detect_set_operator
 )
 from query.planner import QueryPlanner
+import re
+from query import expressions
 from query.executor import QueryExecutor
+from query.select_parser import split_offset
+from query.sql_parser import _parse_value
+from query.where_parser import WhereParser
 from query.expression import Expression
 from core.table import Table
 from types import SimpleNamespace
@@ -51,6 +56,7 @@ def _select_rows_and_columns(sql: str, db):
     Parse and run a single SELECT statement, resolving views, subqueries,
     joins, and group by/aggregate as needed. Returns (rows, col_names).
     """
+    sql, offset = split_offset(sql)
     t, sc, c, o, l, d, g, h, j, am = parse_select(sql)
 
     if t in db.views:
@@ -61,10 +67,24 @@ def _select_rows_and_columns(sql: str, db):
 
     resolve_subqueries(c, db)
     grouped = bool(g) or _has_aggregate(sc)
+    computed = (any(not PLAIN.fullmatch(x) for x in sc)
+                or any(not PLAIN.fullmatch(col) for col, _ in o or []))
+
+    if computed:
+        if grouped or t in db.views:
+            raise ValueError("Expressions can't be combined with aggregates "
+                             "or views yet.")
+        return _select_expressions(t, sc, c, o, l, d, j, am, offset, db)
+
+    if offset:  # fetch enough rows, then drop the first ones
+        limit, l = l, None
+
 
     if j and not grouped:
         plan = QueryPlanner.build(j, sc, c, o, l, d)
         rows, col_names, _ = QueryExecutor(db).execute(plan)
+        if offset:
+            rows = rows[offset:] if limit is None else rows[offset:offset + limit]
         return rows, col_names
 
     if j:  # join first, then group the joined rows
@@ -99,7 +119,60 @@ def _select_rows_and_columns(sql: str, db):
         if l is not None:
             rows = rows[:l]
 
+    if offset:
+        rows = rows[offset:] if limit is None else rows[offset:offset + limit]
+
     return rows, col_names
+
+
+PLAIN = re.compile(r"\*|[\w.]+|(count|sum|avg|min|max)\s*\([^()]*\)")
+
+
+def _expression(text):
+    parser = WhereParser(text, _parse_value)
+    node = parser.expression()
+    if parser.pos < len(parser.tokens):
+        raise ValueError(f"Cannot read the expression: {text}")
+    return node
+
+
+def _select_expressions(t, sc, c, o, l, d, j, am, offset, db):
+    """SELECT with computed columns or computed ORDER BY."""
+    if j:
+        plan = QueryPlanner.build(j, ["*"], c, [], None, False)
+        source, names, index = QueryExecutor(db).execute(plan)
+    else:
+        table = db.get_table(t)
+        names = [name for name, _ in table.columns]
+        index = {name: i for i, name in enumerate(names)}
+        source = [r for r in table.rows
+                  if all(Expression.evaluate(x, r, index) for x in c)]
+
+    nodes, headers = [], []
+    for item in sc:
+        if item == "*":
+            nodes += [("col", n) for n in names]
+            headers += names
+        else:
+            nodes.append(_expression(item))
+            headers.append(am.get(item, item))
+
+    for column, direction in reversed(o or []):
+        node = _expression(column)
+        def key(row, node=node):
+            found = expressions.value(node, row, index)
+            return (found is None, found)
+        source = sorted(source, key=key, reverse=direction == "DESC")
+
+    rows = [[expressions.value(n, r, index) for n in nodes] for r in source]
+    if d:
+        unique = []
+        for row in rows:
+            if row not in unique:
+                unique.append(row)
+        rows = unique
+    rows = rows[offset:]
+    return (rows if l is None else rows[:l]), headers
 
 
 def _execute_set_operation(set_op, db):

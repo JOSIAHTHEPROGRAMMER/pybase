@@ -23,7 +23,7 @@ def test_brackets_and_newlines():
 
 
 @pytest.mark.parametrize("clause", [
-    "a = ", "a = 1 b = 2", "(a = 1", "a = 1 + 2", "a == 1",
+    "a = ", "a = 1 b = 2", "(a = 1", "a = 1 +", "a == 1",
 ])
 def test_bad_input_is_an_error(clause):
     with pytest.raises(ValueError):

@@ -1,5 +1,7 @@
 import re
 
+from query import expressions
+
 
 class Expression:
     """
@@ -50,11 +52,20 @@ class Expression:
         if ctype == "exists":
             return len(condition["rows"]) > 0
 
-        col = condition["column"]
-        col_idx = Expression._find(col, column_index)
-        if col_idx is None:
-            raise ValueError(f"Column '{col}' does not exist.")
-        cell = row[col_idx]
+        if ctype == "compare":
+            return Expression._compare(
+                expressions.value(condition["left"], row, column_index),
+                condition["op"],
+                expressions.value(condition["right"], row, column_index))
+
+        if "expr" in condition:
+            cell = expressions.value(condition["expr"], row, column_index)
+        else:
+            col = condition["column"]
+            col_idx = Expression._find(col, column_index)
+            if col_idx is None:
+                raise ValueError(f"Column '{col}' does not exist.")
+            cell = row[col_idx]
 
         if ctype == "is_null":
             return (cell is None) != bool(condition.get("negated"))

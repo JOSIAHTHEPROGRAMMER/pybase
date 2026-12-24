@@ -1,3 +1,5 @@
+from query import expressions
+from query.importer import convert
 class Transaction:
     """
     Represents an active transaction with full SAVEPOINT support.
@@ -166,7 +168,23 @@ class Transaction:
                     if col not in col_index:
                         raise ValueError(f"Column '{col}' does not exist.")
 
-                    expected = table.SUPPORTED_TYPES[col_types[col]]
+                    if isinstance(value, dict):  # computed per row: try it first
+                        for row in table.rows:
+                            if not table._matches_conditions(
+                                    row, op["args"]["conditions"], col_index):
+                                continue
+                            if value["type"] == "expr":
+                                result = convert(expressions.value(
+                                    value["node"], row, col_index), col_types[col])
+                                if result is None and (col == table.primary_key
+                                        or col in table.not_null_columns):
+                                    raise ValueError(f"Column '{col}' cannot be set to NULL.")
+                            elif row[col_index[col]] is None:
+                                raise ValueError(
+                                    f"Cannot apply arithmetic update to NULL value in column '{col}'.")
+                        continue
+
+                    expected = table.SUPPORTED_TYPES[col_types[col].split("(")[0]]
                     if value is not None and not isinstance(value, expected):
                         raise TypeError(
                             f"Column '{col}' expects '{col_types[col]}', "

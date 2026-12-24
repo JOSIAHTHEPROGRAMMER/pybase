@@ -273,7 +273,7 @@ class MainWindow(QMainWindow):
         if w < COMPACT_BREAKPOINT:
             # Very narrow: hide schema panel entirely
             self._set_schema_visible(False)
-            self._toggle_btn.setText("› Schema")
+            self._toggle_btn.setText("> Schema")
 
         elif w < NARROW_BREAKPOINT:
             # Narrow: keep schema visible but cap it at 180 px
@@ -334,7 +334,7 @@ class MainWindow(QMainWindow):
             self._apply_main_ratio()
         else:
             self.schema_panel.hide()
-            self._toggle_btn.setText("› Schema")
+            self._toggle_btn.setText("> Schema")
 
     #  Callbacks from child panels                                         #
 

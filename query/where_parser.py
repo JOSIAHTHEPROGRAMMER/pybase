@@ -10,6 +10,7 @@ import re
 from query.expressions import FUNCTIONS
 
 AGGREGATES = ("COUNT", "SUM", "AVG", "MIN", "MAX")
+WINDOW_ONLY = ("ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD")
 
 TOKEN = re.compile(r"""
     (?P<space>\s+)
@@ -149,8 +150,12 @@ class WhereParser:
         if self._peek() != "(":
             return ("col", word.lower())
 
-        if word.upper() in AGGREGATES:  # HAVING COUNT(*): a result column
+        if word.upper() in AGGREGATES + WINDOW_ONLY:  # read as a result column
             self._subquery()
+            if self._accept("OVER"):
+                self._subquery()
+            elif word.upper() in WINDOW_ONLY:
+                raise ValueError(f"{word.upper()} needs OVER (...).")
             call = self.text[start:self.tokens[self.pos - 1][3]]
             return ("col", "".join(
                 part if part[:1] in "'\"" else part.lower()

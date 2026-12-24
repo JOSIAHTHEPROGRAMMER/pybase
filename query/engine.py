@@ -9,6 +9,8 @@ from query.sql_parser import _parse_value, parse_conditions
 from query.where_parser import WhereParser, tokenize
 
 AGGREGATE = re.compile(r"(?is)^(count|sum|avg|min|max)\s*\((.*)\)$")
+WINDOW = re.compile(r"(?is)^(\w+)\s*\(.*\)\s*over\s*\(.*\)$")
+MAX_RECURSION = 1000
 CLAUSES = [("FROM",), ("WHERE",), ("GROUP", "BY"), ("HAVING",),
            ("ORDER", "BY"), ("LIMIT",), ("OFFSET",)]
 
@@ -48,6 +50,55 @@ def _walk(item):
     elif isinstance(item, (tuple, list)):
         for part in item:
             yield from _walk(part)
+
+
+def _window_parts(name):
+    """Split 'fn(args) over (partition by .. order by ..)' into its pieces."""
+    tokens = tokenize(name)
+    depth, close = 0, 0
+    for close in range(1, len(tokens)):
+        depth += {"(": 1, ")": -1}.get(tokens[close][1], 0)
+        if not depth:
+            break
+    args = tokens[2:close]
+    spec = tokens[close + 3:-1]
+    marks = [(i, word) for i, word in _top_level(spec)
+             if word in ("PARTITION", "ORDER")
+             and _words(spec, i + 1, 1) == ("BY",)]
+    if spec and (not marks or marks[0][0] != 0):
+        raise ValueError("OVER supports PARTITION BY and ORDER BY only.")
+    partition, order = [], []
+    ends = [i for i, _ in marks[1:]] + [len(spec)]
+    for (start, word), end in zip(marks, ends):
+        for item in _split_commas(spec[start + 2:end]):
+            direction = "ASC"
+            if len(item) > 1 and item[-1][1].upper() in ("ASC", "DESC"):
+                direction, item = item[-1][1].upper(), item[:-1]
+            node = _expression(_text(name, item))
+            if word == "PARTITION":
+                partition.append(node)
+            else:
+                order.append((node, direction))
+    return (tokens[0][1].lower(), _text(name, args), partition, order)
+
+
+def _inside(name):
+    """Expression nodes used by a window call."""
+    _, args, partition, order = _window_parts(name)
+    nodes = []
+    if args and args != "*":
+        tokens = tokenize(args)
+        nodes = [_expression(_text(args, p)) for p in _split_commas(tokens)]
+    return nodes + partition + [n for n, _ in order]
+
+
+def _sort(rows, order, scope):
+    for node, direction in reversed(order):
+        def key(row, node=node):
+            found = expressions.value(node, row, scope)
+            return (found is None, found)
+        rows = sorted(rows, key=key, reverse=direction == "DESC")
+    return rows
 
 
 def _unique(rows):
@@ -104,23 +155,66 @@ class Engine:
 
     def _with(self, sql, tokens, outer, ctes):
         ctes, i = dict(ctes), 1
+        recursive = len(tokens) > 1 and tokens[1][1].upper() == "RECURSIVE"
+        i += recursive
+
+        def closing(start):
+            depth = 0
+            for j in range(start, len(tokens)):
+                depth += {"(": 1, ")": -1}.get(tokens[j][1], 0)
+                if not depth:
+                    return j
+            raise ValueError("Missing ) after WITH.")
+
         while True:
-            if (i + 2 >= len(tokens) or tokens[i + 1][1].upper() != "AS"
-                    or tokens[i + 2][1] != "("):
-                raise ValueError("Use WITH name AS (SELECT ...). "
-                                 "RECURSIVE is not supported yet.")
-            name, start, depth = tokens[i][1].lower(), i + 3, 1
-            i = start
-            while depth:
-                if i >= len(tokens):
-                    raise ValueError("Missing ) after WITH.")
-                depth += {"(": 1, ")": -1}.get(tokens[i][1], 0)
-                i += 1
-            ctes[name] = self.query(_text(sql, tokens[start:i - 1]), outer, ctes)
+            if i + 2 >= len(tokens):
+                raise ValueError("Use WITH name AS (SELECT ...).")
+            name, i, columns = tokens[i][1].lower(), i + 1, None
+            if tokens[i][1] == "(":
+                end = closing(i)
+                columns = [t[1].lower() for t in tokens[i + 1:end] if t[1] != ","]
+                i = end + 1
+            if (i + 1 >= len(tokens) or tokens[i][1].upper() != "AS"
+                    or tokens[i + 1][1] != "("):
+                raise ValueError("Use WITH name AS (SELECT ...).")
+            end = closing(i + 1)
+            body = _text(sql, tokens[i + 2:end])
+            i = end + 1
+            ctes[name] = self._cte(name, columns, body, recursive, outer, ctes)
+            self.cache.clear()  # names may now mean something else
             if i < len(tokens) and tokens[i][1] == ",":
                 i += 1
                 continue
             return self.query(sql[tokens[i - 1][3]:], outer, ctes)
+
+    def _cte(self, name, columns, body, recursive, outer, ctes):
+        def renamed(names):
+            if columns and len(columns) != len(names):
+                raise ValueError(f"'{name}' lists the wrong number of columns.")
+            return columns or names
+
+        refers = any(t[1].lower() == name for t in tokenize(body))
+        split = find_set_operator(body) if recursive and refers else None
+        if not split:
+            names, rows = self.query(body, outer, ctes)
+            return renamed(names), rows
+
+        operator, anchor, step = split
+        if not operator.startswith("UNION"):
+            raise ValueError("A recursive query needs UNION or UNION ALL.")
+        names, working = self.query(anchor, outer, ctes)
+        names = renamed(names)
+        total = list(working) if operator == "UNION ALL" else _unique(working)
+        for _ in range(MAX_RECURSION):
+            if not working:
+                return names, total
+            self.cache.clear()
+            _, found = self.query(step, outer, {**ctes, name: (names, working)})
+            if operator == "UNION":
+                found = [r for r in _unique(found) if r not in total]
+            total += found
+            working = found
+        raise ValueError(f"Recursion stopped after {MAX_RECURSION} steps.")
 
     def _clauses(self, sql, tokens):
         if not tokens or tokens[0][1].upper() != "SELECT":
@@ -132,11 +226,11 @@ class Engine:
                     marks.append((" ".join(clause), i, i + len(clause)))
         order = [" ".join(c) for c in CLAUSES]
         seen = [order.index(m[0]) for m in marks]
-        if not marks or marks[0][0] != "FROM":
-            raise ValueError("SELECT needs a FROM clause.")
+        if marks and marks[0][0] != "FROM":
+            raise ValueError("SELECT needs FROM before other clauses.")
         if seen != sorted(set(seen)):
             raise ValueError("Clauses are repeated or out of order.")
-        body = {"SELECT": tokens[1:marks[0][1]]}
+        body = {"SELECT": tokens[1:marks[0][1] if marks else len(tokens)]}
         ends = [m[1] for m in marks[1:]] + [len(tokens)]
         for (name, _, start), end in zip(marks, ends):
             body[name] = tokens[start:end]
@@ -255,8 +349,12 @@ class Engine:
                  if "WHERE" in body else [])
         if any(AGGREGATE.match(c) for c in _walk(where)):
             raise ValueError("Use HAVING, not WHERE, to filter on totals.")
-        labels, rows, scope, joined = self._from(
-            sql, body["FROM"], where, outer, ctes)
+        if "FROM" in body:
+            labels, rows, scope, joined = self._from(
+                sql, body["FROM"], where, outer, ctes)
+        else:  # SELECT 1 + 1
+            labels, rows, joined = [], [[]], False
+            scope = self._scope(labels, outer)
         extra = outer[0] if outer else []
         rows = [list(r) + extra for r in rows]
         rows = [r for r in rows
@@ -306,8 +404,13 @@ class Engine:
                 direction, item = item[-1][1].upper(), item[:-1]
             order.append((named(item), direction))
 
-        totals = {c for c in _walk([nodes, having, [n for n, _ in order]])
-                  if AGGREGATE.match(c)}
+        if any(WINDOW.match(c) for c in _walk([where, having, group])):
+            raise ValueError("Window functions only go in SELECT or ORDER BY.")
+        used = list(_walk([nodes, having, [n for n, _ in order]]))
+        for name in [c for c in used if WINDOW.match(c)]:
+            used += _walk(_inside(name))
+        totals = {c for c in used
+                  if AGGREGATE.match(c) and not WINDOW.match(c)}
         if group or totals:
             rows, scope = self._group(rows, scope, group, totals, nodes)
         elif having:
@@ -315,11 +418,11 @@ class Engine:
         rows = [r for r in rows
                 if all(Expression.evaluate(c, r, scope) for c in having)]
 
-        for node, direction in reversed(order):
-            def key(row, node=node):
-                found = expressions.value(node, row, scope)
-                return (found is None, found)
-            rows = sorted(rows, key=key, reverse=direction == "DESC")
+        windows = {c for c in _walk([nodes, [n for n, _ in order]])
+                   if WINDOW.match(c)}
+        if windows:
+            rows, scope = self._windows(rows, scope, windows)
+        rows = _sort(rows, order, scope)
 
         result = [[expressions.value(n, r, scope) for n in nodes] for r in rows]
         if distinct:
@@ -339,7 +442,10 @@ class Engine:
         for node in nodes:
             if node in group:
                 continue
+            names = []
             for name in _walk(node):
+                names += _walk(_inside(name)) if WINDOW.match(name) else [name]
+            for name in names:
                 if (not AGGREGATE.match(name)
                         and Expression._find(name, scope) not in keys):
                     raise ValueError(f"'{name}' must be in GROUP BY or a total.")
@@ -367,6 +473,63 @@ class Engine:
                 row.append(self._total(name, members, scope))
             result.append(row)
         return result, grouped
+
+    def _windows(self, rows, scope, windows):
+        start = len(rows[0]) if rows else max(dict.values(scope), default=-1) + 1
+        extended = Scope(self, scope.width)
+        extended.update(dict.items(scope))
+        output = [list(r) for r in rows]
+        for offset, name in enumerate(sorted(windows)):
+            extended[name] = start + offset
+            function, args, partition, order = _window_parts(name)
+            results = [None] * len(rows)
+            groups = {}
+            for i, row in enumerate(rows):
+                key = tuple(expressions.value(n, row, scope) for n in partition)
+                groups.setdefault(key, []).append(i)
+            for members in groups.values():
+                numbered = [list(rows[i]) + [i] for i in members]
+                ordered = _sort(numbered, order, scope)
+                keys = [[expressions.value(n, r, scope) for n, _ in order]
+                        for r in ordered]
+                self._fill(function, args, ordered, keys, scope, results)
+            for i, row in enumerate(output):
+                row.append(results[i])
+        return output, extended
+
+    def _fill(self, function, args, ordered, keys, scope, results):
+        """Compute one window function over one sorted partition."""
+        parts = ([_expression(_text(args, p))
+                  for p in _split_commas(tokenize(args))]
+                 if args and args != "*" else [])
+        rank = dense = 0
+        for n, row in enumerate(ordered):
+            if n == 0 or keys[n] != keys[n - 1]:
+                rank, dense = n + 1, dense + 1
+            if function == "row_number":
+                result = n + 1
+            elif function == "rank":
+                result = rank
+            elif function == "dense_rank":
+                result = dense
+            elif function in ("lag", "lead"):
+                if not parts:
+                    raise ValueError(f"{function.upper()} needs a column.")
+                step = (expressions.value(parts[1], row, scope)
+                        if len(parts) > 1 else 1)
+                other = n - step if function == "lag" else n + step
+                if 0 <= other < len(ordered):
+                    result = expressions.value(parts[0], ordered[other], scope)
+                else:
+                    result = (expressions.value(parts[2], row, scope)
+                              if len(parts) > 2 else None)
+            else:  # running total; rows that tie share a value
+                end = n
+                while end + 1 < len(ordered) and keys[end + 1] == keys[n]:
+                    end += 1
+                result = self._total(f"{function}({args})",
+                                     ordered[:end + 1], scope)
+            results[row[-1]] = result
 
     def _total(self, name, rows, scope):
         kind, inner = AGGREGATE.match(name).groups()

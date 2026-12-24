@@ -1,4 +1,6 @@
 import re
+
+from query.where_parser import WhereParser
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from query.utils import _has_aggregate
@@ -6,230 +8,22 @@ from query.utils import _has_aggregate
 
 def parse_conditions(where_clause: str) -> list:
     """
-    Parse a WHERE clause string into a list of condition dicts
-    compatible with query.expression.Expression.evaluate.
-
-    Handles:
-        Comparison:  =, !=, <>, >, <, >=, <=
-        Logical:     AND, OR
-        Special:     IN, BETWEEN, LIKE, IS NULL, IS NOT NULL
-        Bitwise:     &, |, ^, <<, >>
-
-    OR splits the clause into two sides and returns a single OR condition dict.
-    AND is handled by returning a list of conditions all of which must match.
-
-    Returns a list of condition dicts.
+    Parse a WHERE or HAVING clause into condition dicts for
+    Expression.evaluate. Top-level ANDs are returned as separate items,
+    all of which must match.
     """
-    where_clause = where_clause.strip()
-
-    or_parts = _split_logical(where_clause, "OR")
-    if len(or_parts) > 1:
-        left  = parse_conditions(or_parts[0])
-        right = parse_conditions(or_parts[1])
-        return [{"type": "or", "left": _wrap(left), "right": _wrap(right)}]
-
-    and_parts  = _split_logical(where_clause, "AND")
-    conditions = []
-
-    for part in and_parts:
-        part = part.strip()
-        conditions.append(_parse_single_condition(part))
-
+    pending, conditions = [_parse_single_condition(where_clause)], []
+    while pending:
+        node = pending.pop()
+        if node["type"] == "and":
+            pending += [node["right"], node["left"]]
+        else:
+            conditions.append(node)
     return conditions
 
 
-def _wrap(conditions: list) -> dict:
-    """
-    Wrap a list of conditions into a single condition dict.
-    If only one condition, return it directly.
-    If multiple, chain them with AND.
-    """
-    if len(conditions) == 1:
-        return conditions[0]
-
-    result = conditions[0]
-    for cond in conditions[1:]:
-        result = {"type": "and", "left": result, "right": cond}
-    return result
-
-
-def _split_logical(clause: str, keyword: str) -> list:
-    """
-    Split a WHERE clause on a logical keyword (AND or OR) while
-    respecting parentheses, quoted strings, and BETWEEN expressions.
-    AND inside BETWEEN low AND high is not a logical separator.
-    """
-    parts   = []
-    depth   = 0
-    current = ""
-    i       = 0
-    kw_len  = len(keyword)
-
-    while i < len(clause):
-        char = clause[i]
-
-        if char == "(":
-            depth += 1
-            current += char
-            i += 1
-
-        elif char == ")":
-            depth -= 1
-            current += char
-            i += 1
-
-        elif char in ("'", '"'):
-            quote = char
-            current += char
-            i += 1
-            while i < len(clause) and clause[i] != quote:
-                current += clause[i]
-                i += 1
-            if i < len(clause):
-                current += clause[i]
-                i += 1
-
-        elif (
-            depth == 0
-            and clause[i:i + kw_len].upper() == keyword
-            and (i == 0 or clause[i - 1] == " ")
-            and (i + kw_len >= len(clause) or clause[i + kw_len] == " ")
-        ):
-            if keyword == "AND" and "BETWEEN" in current.upper():
-                current += clause[i:i + kw_len]
-                i += kw_len
-            else:
-                parts.append(current.strip())
-                current = ""
-                i += kw_len
-
-        else:
-            current += char
-            i += 1
-
-    if current.strip():
-        parts.append(current.strip())
-
-    return parts if len(parts) > 1 else [clause]
-
-
 def _parse_single_condition(part: str) -> dict:
-    """
-    Parse a single condition expression into a condition dict.
-
-    Handles:
-        IS NULL / IS NOT NULL
-        BETWEEN low AND high
-        IN (val1, val2, ...)
-        LIKE pattern
-        Standard comparison and bitwise operators
-    """
-    part = part.strip()
-    upper = part.upper()
-
-    if upper.startswith("NOT "):
-        return {"type": "not", "condition": _parse_single_condition(part[4:])}
-
-    if part.startswith("(") and part.endswith(")"):
-        return _wrap(parse_conditions(_unwrap(part)))
-
-    negated = re.match(r"(?is)^([\w.]+)\s+NOT\s+((?:IN|LIKE|BETWEEN)\b.*)$", part)
-    if negated:
-        return {"type": "not", "condition": _parse_single_condition(
-            f"{negated[1]} {negated[2]}")}
-
-    if re.search(r"(?i)(=|<|>)\s*\(\s*SELECT\b", part) and not re.search(r"(?i)\b(ANY|ALL)\s*\(", part):
-        raise ValueError("Comparing with a subquery is not supported yet. Use IN, ANY or ALL.")
-
-    if upper.startswith("EXISTS"):
-        inner = _unwrap(part[6:])
-        return {"type": "exists", "subquery": inner}
-
-    if " IN " in upper and "SELECT" in upper:
-        in_idx = upper.index(" IN ")
-        col    = part[:in_idx].strip().lower()
-        inner  = _unwrap(part[in_idx + 4:])
-        return {"type": "subquery_in", "column": col, "subquery": inner}
-
-    for qualifier in ("ANY", "ALL"):
-        for op in (">=", "<=", "!=", "<>", ">", "<", "="):
-            token = f"{op} {qualifier}"
-            if token in upper:
-                idx  = upper.index(token)
-                col  = part[:idx].strip().lower()
-                inner = _unwrap(part[idx + len(token):])
-                return {
-                    "type":      "any_all",
-                    "column":    col,
-                    "op":        op,
-                    "qualifier": qualifier,
-                    "subquery":  inner
-                }
-
-    if " IS NOT NULL" in upper:
-        col = part[:upper.index(" IS NOT NULL")].strip().lower()
-        return {"type": "is_null", "column": col, "negated": True}
-
-    if " IS NULL" in upper:
-        col = part[:upper.index(" IS NULL")].strip().lower()
-        return {"type": "is_null", "column": col, "negated": False}
-
-    if " BETWEEN " in upper:
-        idx  = upper.index(" BETWEEN ")
-        col  = part[:idx].strip().lower()
-        rest = part[idx + 9:].strip()
-
-        rest_upper = rest.upper()
-        if " AND " not in rest_upper:
-            raise ValueError(f"BETWEEN requires AND: {part!r}")
-
-        and_idx = rest_upper.index(" AND ")
-        low     = _parse_value(rest[:and_idx].strip())
-        high    = _parse_value(rest[and_idx + 5:].strip())
-        return {"type": "between", "column": col, "low": low, "high": high}
-
-    if " IN " in upper or upper.endswith(")") and " IN(" in upper.replace(" ", ""):
-        in_idx = upper.index(" IN ")
-        col    = part[:in_idx].strip().lower()
-        rest   = part[in_idx + 4:].strip().strip("()")
-        values = [_parse_value(v.strip()) for v in rest.split(",")]
-        return {"type": "in", "column": col, "values": values}
-
-    if " LIKE " in upper:
-        like_idx = upper.index(" LIKE ")
-        col      = part[:like_idx].strip().lower()
-        pattern  = part[like_idx + 6:].strip().strip("'")
-        return {"type": "like", "column": col, "pattern": pattern}
-
-    operators = ["<>", "!=", ">=", "<=", "<<", ">>", ">", "<", "=", "&", "|", "^"]
-
-    for op in operators:
-        if op in part:
-            left, _, right = part.partition(op)
-            col   = left.strip().lower()
-            value = _parse_value(right.strip())
-
-            arith_ops  = ["+", "-", "*", "/", "%"]
-            arithmetic = None
-
-            for aop in arith_ops:
-                if "(" not in col and aop in col:
-                    col_part, _, operand_part = col.partition(aop)
-                    col        = col_part.strip()
-                    arithmetic = {"op": aop, "operand": _parse_value(operand_part.strip())}
-                    break
-
-            cond = {"type": "simple", "column": col, "op": op, "value": value}
-            if arithmetic:
-                cond["arithmetic"] = arithmetic
-            word = right.strip()
-            if (re.fullmatch(r"[A-Za-z_][\w.]*", word)
-                    and word.upper() not in ("NULL", "TRUE", "FALSE")):
-                cond["value_is_name"] = True
-
-            return cond
-
-    raise ValueError(f"Cannot parse condition: {part!r}")
+    return WhereParser(part, _parse_value).parse()
 
 
 def _parse_value(val: str):

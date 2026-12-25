@@ -297,7 +297,7 @@ def import_tables(db, plans, progress=None):
                     created.append(name)
                     if plan.get("primary_key"):
                         table.set_primary_key(plan["primary_key"])
-                stack.enter_context(table.pager.batch())
+                stack.enter_context(table.bulk())
                 stack.enter_context(_undo_on_error(table))
                 inserted = 0
                 for number, row in enumerate(plan["rows"], start=1):

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from storage.pager import Pager
 from storage.schema_manager import SchemaManager
 from storage.index_manager import IndexManager
@@ -927,6 +928,24 @@ class Table:
 
 
 
+    @contextmanager
+    def bulk(self):
+        """
+        Load many rows: pages are written once, and duplicate checks use sets.
+        Only inserts may happen inside.
+        """
+        columns = [name for name, _ in self.columns]
+        self._seen = {col: {r[columns.index(col)] for r in self.rows}
+                      for col in self.unique_columns}
+        self._seen[None] = {tuple(r) for r in self.rows}
+        try:
+            with self.pager.batch():
+                yield
+        finally:
+            self._seen = None
+
+    _seen = None
+
     def insert(self, row: list, db=None):
         """
         Validate and insert a new row into the table.
@@ -1049,17 +1068,19 @@ class Table:
                     f"PRIMARY KEY column '{self.primary_key}' cannot be NULL."
                 )
  
-        if row in self.rows:
+        seen = self._seen
+        if (tuple(row) in seen[None]) if seen else (row in self.rows):
             raise ValueError("Duplicate row insertion is not allowed.")
  
         for unique_col in self.unique_columns:
             idx = column_index[unique_col]
-            for existing_row in self.rows:
-                if existing_row[idx] == row[idx]:
-                    raise ValueError(
-                        f"Duplicate value for UNIQUE column '{unique_col}'."
-                    )
- 
+            existing = (seen[unique_col] if seen else
+                        (existing_row[idx] for existing_row in self.rows))
+            if (row[idx] in existing if seen
+                    else any(v == row[idx] for v in existing)):
+                raise ValueError(
+                    f"Duplicate value for UNIQUE column '{unique_col}'.")
+
         self._validate_composite_primary_key(row)
         self._validate_composite_unique(row)
         self._validate_check_constraints(row)
@@ -1071,6 +1092,10 @@ class Table:
         
         page_num, slot_offset = self.pager.append_row(row)
         self.rows.append(row)
+        if seen:
+            seen[None].add(tuple(row))
+            for col in self.unique_columns:
+                seen[col].add(row[column_index[col]])
         self.row_offsets.append((page_num, slot_offset))
 
         for col in self.index_manager.indexes:

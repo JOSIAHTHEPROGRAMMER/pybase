@@ -31,7 +31,7 @@ class IndexManager:
         Insert a row into the index for column_name.
         Called on every table insert for indexed columns.
         """
-        if column_name in self.indexes:
+        if column_name in self.indexes and key is not None:
             self.indexes[column_name].insert(key, row)
 
     def remove_row(self, column_name: str, key, row: list):
@@ -60,7 +60,8 @@ class IndexManager:
         self.indexes[column_name] = BTree()
 
         for row in rows:
-            self.indexes[column_name].insert(row[col_idx], row)
+            if row[col_idx] is not None:
+                self.indexes[column_name].insert(row[col_idx], row)
 
 
     def create_composite_index(self, cols: tuple):

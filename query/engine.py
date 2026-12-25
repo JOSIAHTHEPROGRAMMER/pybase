@@ -16,18 +16,17 @@ CLAUSES = [("FROM",), ("WHERE",), ("GROUP", "BY"), ("HAVING",),
 
 
 class Scope(dict):
-    """Column name -> position. Notes when an outer query's column is read."""
+    """Column name -> position. Notes which outer query columns get read."""
     strict = True
 
-    def __init__(self, engine, width):
+    def __init__(self, engine, outer=()):
         super().__init__()
-        self.engine, self.width = engine, width
+        self.engine, self.outer = engine, set(outer)
 
     def __getitem__(self, name):
-        position = super().__getitem__(name)
-        if position >= self.width:
-            self.engine.used_outer = True
-        return position
+        if name in self.outer:
+            self.engine.reads.add(name)
+        return super().__getitem__(name)
 
 
 def _expression(text):
@@ -111,7 +110,8 @@ def _unique(rows):
 
 class Engine:
     def __init__(self, db):
-        self.db, self.used_outer, self.cache = db, False, {}
+        self.db, self.cache, self.reads = db, {}, set()
+        self.notes = {}  # plan step -> times used, for EXPLAIN ANALYZE
 
     def query(self, sql, outer=None, ctes=None):
         """Return (column_names, rows)."""
@@ -124,15 +124,57 @@ class Engine:
         finally:
             expressions.run_subquery = previous
 
+    def note(self, step):
+        self.notes[step] = self.notes.get(step, 0) + 1
+
     def _subquery(self, sql, row, index, ctes):
-        if sql in self.cache:
-            return self.cache[sql]
-        before, self.used_outer = self.used_outer, False
+        """
+        Run a subquery, reusing an earlier result when the outer values it
+        read are the same. An uncorrelated subquery therefore runs once.
+        """
+        for names, results in self.cache.get(sql, {}).items():
+            values = tuple(row[index[n]] for n in names)  # also marks them read
+            if values in results:
+                self.note("subquery result reused")
+                return results[values]
+        before, self.reads = self.reads, set()
+        self.note("subquery run")
         result = self.query(sql, (row, index), ctes)
-        if not self.used_outer and "case" not in sql.lower():
-            self.cache[sql] = result
-        self.used_outer = self.used_outer or before
+        names, self.reads = tuple(sorted(self.reads)), before
+        values = tuple(row[index[n]] for n in names)
+        self.cache.setdefault(sql, {}).setdefault(names, {})[values] = result
         return result
+
+    def _lookup(self, table, where):
+        """Rows from an index for one of the ANDed conditions, or None."""
+        columns = {c for c, _ in table.columns}
+        manager = table.index_manager
+        for c in where:
+            column = c.get("column")
+            if column not in columns or "arithmetic" in c or c.get("value_is_name"):
+                continue
+            low = high = None
+            if c["type"] == "between":
+                low, high = c["low"], c["high"]
+            elif c["type"] == "simple" and c["value"] is not None:
+                if c["op"] == "=":
+                    if manager.has_hash_index(column):
+                        self.note(f"hash index lookup on {table.name}.{column}")
+                        return manager.search_hash(column, c["value"]) or []
+                    low = high = c["value"]
+                elif c["op"] in (">", ">="):
+                    low = c["value"]
+                elif c["op"] in ("<", "<="):
+                    high = c["value"]
+            if (low is None and high is None) or not manager.has_index(column):
+                continue
+            try:
+                rows = manager.indexes[column].range(low, high)
+            except TypeError:  # value type differs from the column's
+                continue
+            self.note(f"B-tree index scan on {table.name}.{column}")
+            return rows
+        return None
 
     def _query(self, sql, outer, ctes):
         tokens = tokenize(sql)
@@ -271,7 +313,7 @@ class Engine:
         return labels, rows, table
 
     def _scope(self, labels, outer):
-        scope = Scope(self, len(labels))
+        scope = Scope(self, ())
         counts = {}
         for i, (alias, column, table) in enumerate(labels):
             scope[f"{alias}.{column}"] = i
@@ -280,7 +322,9 @@ class Engine:
             scope[column] = i if counts[column] == 1 else -1  # -1: ambiguous
         if outer:
             for name, position in dict.items(outer[1]):
-                scope.setdefault(name, len(labels) + position)
+                if name not in scope:
+                    scope[name] = len(labels) + position
+                    scope.outer.add(name)
         return scope
 
     def _from(self, sql, tokens, where, outer, ctes):
@@ -297,14 +341,12 @@ class Engine:
         first = tokens[:cuts[0][0]] if cuts else tokens
         labels, rows, table = self._source(sql, first, outer, ctes)
 
-        # A single "column = value" filter can use the table's index
-        if (table and not cuts and not outer and len(where) == 1
-                and where[0]["type"] == "simple" and where[0]["op"] == "="
-                and not where[0].get("value_is_name")
-                and where[0]["value"] is not None
-                and "arithmetic" not in where[0]
-                and where[0]["column"] in [c for c, _ in table.columns]):
-            rows = table.select_advanced(["*"], where)
+        if table:
+            found = None if cuts else self._lookup(table, where)
+            if found is None:
+                self.note(f"full scan of {table.name} ({len(rows)} rows)")
+            else:
+                rows = found
 
         ends = [c[0] for c in cuts[1:]] + [len(tokens)]
         extra = outer[0] if outer else []
@@ -325,10 +367,30 @@ class Engine:
                         and Expression._find(condition["value"], scope) is None):
                     raise ValueError(f"Column '{condition['value']}' does not exist.")
 
+            # column = column lets us hash one side instead of comparing all pairs
+            buckets = None
+            if len(conditions) == 1 and conditions[0].get("value_is_name") \
+                    and conditions[0]["op"] == "=" \
+                    and "arithmetic" not in conditions[0]:
+                a = Expression._find(conditions[0]["column"], scope)
+                b = Expression._find(conditions[0]["value"], scope)
+                if a is not None and b is not None:
+                    a, b = sorted((a, b))
+                    if a < len(labels) <= b < len(combined):
+                        buckets = {}
+                        for j, right in enumerate(right_rows):
+                            key = right[b - len(labels)]
+                            if key is not None:
+                                buckets.setdefault(key, []).append(j)
+            self.note("hash join" if buckets is not None else "nested loop join")
+
             joined, matched = [], set()
             for left in rows:
                 found = False
-                for j, right in enumerate(right_rows):
+                candidates = (range(len(right_rows)) if buckets is None
+                              else buckets.get(left[a], []))
+                for j in candidates:
+                    right = right_rows[j]
                     row = list(left) + list(right)
                     if all(Expression.evaluate(c, row + extra, scope)
                            for c in conditions):
@@ -358,7 +420,8 @@ class Engine:
         extra = outer[0] if outer else []
         rows = [list(r) + extra for r in rows]
         rows = [r for r in rows
-                if all(Expression.evaluate(c, r, scope) for c in where)]
+                if all(Expression.evaluate(c, r, scope)
+                       for c in sorted(where, key=lambda c: "subquery" in str(c)))]
 
         # SELECT list
         columns, distinct = body["SELECT"], False
@@ -459,12 +522,10 @@ class Engine:
 
         width = len(next((m[0] for m in groups.values() if m), [])) \
             or max(dict.values(scope), default=-1) + 1
-        grouped = Scope(self, scope.width)
+        grouped = Scope(self, scope.outer)
         grouped.update(dict.items(scope))
         for offset, name in enumerate(sorted(totals)):
             grouped[name] = width + offset
-        # totals are computed here, so they are not "outer" columns
-        grouped.width = width + len(totals)
 
         result = []
         for members in groups.values():
@@ -476,7 +537,7 @@ class Engine:
 
     def _windows(self, rows, scope, windows):
         start = len(rows[0]) if rows else max(dict.values(scope), default=-1) + 1
-        extended = Scope(self, scope.width)
+        extended = Scope(self, scope.outer)
         extended.update(dict.items(scope))
         output = [list(r) for r in rows]
         for offset, name in enumerate(sorted(windows)):

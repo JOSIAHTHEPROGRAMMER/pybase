@@ -11,6 +11,7 @@ from query.sql_parser import (
 from query.planner import QueryPlanner
 import re
 from query import expressions
+import time
 from datetime import datetime
 from decimal import Decimal
 from query.engine import Engine
@@ -156,7 +157,17 @@ def execute_statement(command: str, db, on_result, confirm=None,
         create = re.match(r"(?is)^CREATE\s+TABLE\s+(\w+)\s+AS\s+(.+)$", command)
         insert = re.match(r"(?is)^INSERT\s+INTO\s+(\w+)\s+((?:SELECT|WITH)\b.+)$",
                           command)
-        if create or insert:
+        analyze = re.match(r"(?is)^EXPLAIN\s+ANALYZE\s+(.+)$", command)
+        if analyze:
+            engine = Engine(db)
+            started = time.perf_counter()
+            _, rows = engine.query(analyze[1])
+            elapsed = (time.perf_counter() - started) * 1000
+            steps = [f"{step}  x{count}" for step, count in engine.notes.items()]
+            on_explain("\n".join(
+                steps + [f"rows returned: {len(rows)}", f"time: {elapsed:.2f} ms"]))
+
+        elif create or insert:
             match = create or insert
             name = match[1].lower()
             count = _table_from_query(db, name, match[2], create=bool(create))

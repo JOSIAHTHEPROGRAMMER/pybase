@@ -155,6 +155,24 @@ class BTree:
         if not node.leaf:
             self._delete_row(node.children[i], key, row)
 
+    def range(self, low=None, high=None) -> list:
+        """Rows with low <= key <= high, visiting only branches that can match."""
+        result = []
+
+        def visit(node):
+            for i, key in enumerate(node.keys):
+                if not node.leaf and (low is None or key > low):
+                    visit(node.children[i])
+                if high is not None and key > high:
+                    return
+                if low is None or key >= low:
+                    result.extend(node.values[i])
+            if not node.leaf:
+                visit(node.children[-1])
+
+        visit(self.root)
+        return result
+
     def all_rows(self) -> list:
         """
         In-order traversal - returns all indexed rows sorted by key.

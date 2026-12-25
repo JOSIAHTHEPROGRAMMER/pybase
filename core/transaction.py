@@ -2,6 +2,8 @@ import copy
 import os
 import shutil
 import tempfile
+
+from storage import journal
 class Transaction:
     """
     Represents an active transaction with full SAVEPOINT support.
@@ -144,7 +146,17 @@ class Transaction:
                         "Transaction cancelled, please retry.")
             self.close()
             self.workspace(db)  # raises on the first change that cannot apply
-            return [self._apply(db, op) for op in self.operations]
+            journal.start(db)
+            try:
+                results = [self._apply(db, op) for op in self.operations]
+            except BaseException:
+                journal.recover(db.folder)
+                fresh = type(db)(db.folder)  # reload, keeping the shared dict
+                db.tables.clear()
+                db.tables.update(fresh.tables)
+                raise
+            journal.finish(db.folder)
+            return results
         finally:
             self.close()
             self.operations.clear()

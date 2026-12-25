@@ -149,6 +149,14 @@ class Engine:
         """Rows from an index for one of the ANDed conditions, or None."""
         columns = {c for c, _ in table.columns}
         manager = table.index_manager
+        equal = {c["column"]: c["value"] for c in where
+                 if c["type"] == "simple" and c["op"] == "="
+                 and c["value"] is not None
+                 and not c.get("value_is_name") and "arithmetic" not in c}
+        for key in manager.indexes:  # composite indexes have tuple keys
+            if isinstance(key, tuple) and all(k in equal for k in key):
+                self.note(f"composite index lookup on {table.name}{key}")
+                return manager.indexes[key].search(tuple(equal[k] for k in key))
         for c in where:
             column = c.get("column")
             if column not in columns or "arithmetic" in c or c.get("value_is_name"):
@@ -465,7 +473,11 @@ class Engine:
             direction = "ASC"
             if len(item) > 1 and item[-1][1].upper() in ("ASC", "DESC"):
                 direction, item = item[-1][1].upper(), item[:-1]
-            order.append((named(item), direction))
+            node = named(item)
+            if node[0] == "lit":
+                raise ValueError("ORDER BY needs a column or expression, "
+                                 "not a position or constant.")
+            order.append((node, direction))
 
         if any(WINDOW.match(c) for c in _walk([where, having, group])):
             raise ValueError("Window functions only go in SELECT or ORDER BY.")

@@ -17,7 +17,7 @@ PyBase is a minimal relational database engine built from scratch in Python, wit
 
 **Core Engine**
 
-Full CRUD with `CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `DROP TABLE`, and `DROP DATABASE`. SQL-like syntax with case-insensitive keywords and all column names normalised to lowercase. Rows are stored in binary `.db` files using a variable length tombstone format, and schemas in `.schema` JSON files. B-Tree indexing via `CREATE INDEX` gives O(log n) equality lookups, auto-maintained on insert, update, and delete. Hash indexing via `CREATE HASH INDEX` gives O(1) equality lookups. Composite indexes are supported across multiple columns. Multi-statement scripts separated by semicolons are supported, including scripts containing a `CREATE PROCEDURE` body whose own internal semicolons are correctly preserved rather than treated as statement separators. All SQL parsing and dispatch logic is shared between the CLI and the GUI through one execution layer, so both surfaces behave identically.
+Full CRUD with `CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `DROP TABLE`, and `DROP DATABASE`. SQL-like syntax with case-insensitive keywords and all column names normalised to lowercase. Rows are stored in binary `.db` files using a variable length tombstone format, and schemas in `.schema` JSON files. B-Tree indexing via `CREATE INDEX` gives O(log n) equality lookups, auto-maintained on insert, update, and delete. Hash indexing via `CREATE HASH INDEX` gives O(1) equality lookups. Composite indexes are supported across multiple columns. Queries run through a tokenizer-based parser and a query engine that supports subqueries, CTEs and window functions. Multi-statement scripts separated by semicolons are supported, including scripts containing a `CREATE PROCEDURE` body whose own internal semicolons are correctly preserved rather than treated as statement separators. All SQL parsing and dispatch logic is shared between the CLI and the GUI through one execution layer, so both surfaces behave identically.
 
 **Storage Engine**
 
@@ -25,7 +25,7 @@ Rows are stored with a one byte tombstone flag and a four byte length prefix, al
 
 **Constraints**
 
-`PRIMARY KEY` enforces UNIQUE + NOT NULL on single or composite columns. `UNIQUE`, `NOT NULL`, `DEFAULT`, and `CHECK` are all enforced on insert and update. `AUTO_INCREMENT` persists its counter to the schema so values are never reused after a restart, and the counter is never advanced on a failed insert. Foreign keys use `REFERENCES` syntax and are enforced on insert, update, and two-phase commit. `ON DELETE CASCADE` and `ON UPDATE CASCADE` are both supported. Exact duplicate rows are always rejected.
+`PRIMARY KEY` enforces UNIQUE + NOT NULL on single or composite columns. `UNIQUE`, `NOT NULL`, `DEFAULT`, and `CHECK` are all enforced on insert and update. `AUTO_INCREMENT` persists its counter to the schema so values are never reused after a restart, and the counter is never advanced on a failed insert. Foreign keys use `REFERENCES` syntax and are enforced on insert, update, and commit. `ON DELETE CASCADE` and `ON UPDATE CASCADE` are both supported. Exact duplicate rows are always rejected.
 
 **User Defined Types and Procedures**
 
@@ -33,39 +33,27 @@ Rows are stored with a one byte tombstone flag and a four byte length prefix, al
 
 **Query System**
 
-- Column projection: `SELECT name, id FROM ...` or `SELECT *`
-- `SELECT DISTINCT`: removes duplicate rows from the result
-- Column aliases: `SELECT salary AS pay FROM emp`
-- Table aliases: `FROM employees AS e`
-- `ORDER BY`: `ASC` and `DESC` on any column
-- `LIMIT`: cap result set size
-- `GROUP BY` with `HAVING`: group rows and filter groups
-- Aggregate functions: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`
-- Set operations: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`
-- Subqueries: in `WHERE` with `IN`, `EXISTS`, `ANY`, `ALL`
-- B-Tree and hash indexes used automatically for single equality conditions on indexed columns
-- Composite indexes used automatically when all equality conditions match the indexed columns
-- `EXPLAIN` reports B-Tree index scans, hash index scans, and full table scans
-- Rich WHERE clauses:
-  - Comparison: `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`
-  - Logical: `AND`, `OR`, `NOT`
-  - Range: `BETWEEN low AND high`
-  - Set: `IN (val1, val2, ...)`
-  - Pattern: `LIKE` with `%` and `_` wildcards
-  - Null: `IS NULL`, `IS NOT NULL`
-  - Arithmetic in WHERE: `salary + 5000 > 100000`
-  - Bitwise: `&`, `|`, `^`, `<<`, `>>`
+- Column and table aliases, `SELECT DISTINCT`, `ORDER BY`, `LIMIT`, `OFFSET`, and `SELECT` without `FROM`
+- Expressions: `+ - * / %`, `||`, `CASE`, `COALESCE`, `NULLIF`
+- Functions: `UPPER`, `LOWER`, `TRIM`, `LENGTH`, `SUBSTR`, `REPLACE`, `ABS`, `ROUND`, `YEAR`, `MONTH`, `DAY`, `DATE_ADD`, `DATE_DIFF`, `CURRENT_DATE`
+- `GROUP BY` and `HAVING` with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, including totals over expressions
+- Inner, left, right, full and cross joins, with more than two tables
+- Scalar, correlated and nested subqueries, and subqueries in `FROM`
+- `WITH` and `WITH RECURSIVE`
+- Window functions: `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, and totals with `OVER`
+- `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`
+- `CREATE TABLE ... AS` and `INSERT INTO ... SELECT`, all rows or none
+- SQL-style `NULL` logic
+- `WHERE`: comparisons, `AND`, `OR`, `NOT`, `BETWEEN`, `IN`, `LIKE`, `IS NULL`, and bitwise operators
+- Hash joins, B-Tree range scans, composite index lookups and subquery result reuse
+- `EXPLAIN ANALYZE` shows the steps taken, row count and time
 
 **Transactions**
 
-- `BEGIN`, `COMMIT`, `ROLLBACK`
-- Two-phase commit: validates all operations before applying any (true atomicity)
-- Foreign key constraints validated at commit time
-- Failed commits auto-cancel the transaction
-- `SAVEPOINT name`: create a named restore point inside a transaction
-- `ROLLBACK TO SAVEPOINT name`: undo back to a savepoint without ending the transaction
-- `RELEASE SAVEPOINT name`: discard a savepoint
-- Nested transactions are blocked
+- `BEGIN`, `COMMIT`, `ROLLBACK` and savepoints
+- Queries see the transaction's own uncommitted changes
+- A failed commit applies nothing, and a commit journal undoes one interrupted by a crash
+- Separate sessions through `db.session()`, where the first to commit a table wins
 
 **Import, Export and Backup**
 
@@ -134,6 +122,11 @@ pybase/
 │   ├── comments.py
 │   ├── exporter.py
 │   ├── importer.py
+│   ├── engine.py
+│   ├── expressions.py
+│   ├── select_parser.py
+│   ├── where_parser.py
+│   ├── write_parser.py
 │   ├── dispatch.py
 │   ├── executor.py
 │   ├── expression.py
@@ -145,6 +138,7 @@ pybase/
 │   ├── btree.py
 │   ├── hash_index.py
 │   ├── index_manager.py
+│   ├── journal.py
 │   ├── page.py
 │   ├── pager.py
 │   ├── schema_manager.py
@@ -157,12 +151,23 @@ pybase/
 │   ├── export_test.py
 │   ├── import_test.py
 │   ├── gui_test.py
+│   ├── correctness_test.py
+│   ├── journal_test.py
+│   ├── where_parser_test.py
+│   ├── select_parser_test.py
+│   ├── write_parser_test.py
+│   ├── phase3_expressions_test.py
+│   ├── phase4_composing_test.py
+│   ├── phase5_advanced_test.py
+│   ├── phase6_performance_test.py
+│   ├── phase7_transactions_test.py
 │   ├── phase_1_test.py
 │   ├── phase_2_test.py
 │   └── phase_3_test.py
 ├── __init__.py
 ├── .gitignore
 ├── bench.py
+├── bench_query.py
 ├── cli.py
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
@@ -179,7 +184,11 @@ pybase/
 | `cli.py`                    | Read input in a loop and delegate statements to the shared execution layer                                                     |
 | `core/database.py`          | Own tables, views, custom types, and procedures; manage transactions and reload state on startup                               |
 | `core/table.py`             | Validate and execute row operations, enforce constraints                                                                       |
-| `core/transaction.py`       | Manage two-phase atomic commits, buffered operations, and savepoints                                                           |
+| `core/transaction.py`       | Buffer changes, savepoints, private reads, conflict checks and commits                                                         |
+| `storage/journal.py`        | Undo unfinished commits                                                                                                        |
+| `query/engine.py`           | Run `SELECT` queries: joins, grouping, subqueries, CTEs and window functions                                                   |
+| `query/*_parser.py`         | Tokenizer-based parsing for `SELECT`, `WHERE` and data changes                                                                 |
+| `query/expressions.py`      | Evaluate maths, `CASE` and functions                                                                                           |
 | `query/sql_parser.py`       | Parse SQL strings into structured data without database access                                                                 |
 | `query/dispatch.py`         | Execute parsed statements against the database; shared by CLI and GUI                                                          |
 | `query/expression.py`       | Evaluate WHERE expressions, including comparisons, logical operations, arithmetic, bitwise operations, and subqueries          |
@@ -267,7 +276,10 @@ QT_QPA_PLATFORM=offscreen pytest tests/ -v -s
 
 ```bash
 python bench.py
+python bench_query.py
 ```
+
+Every test runs in its own temporary folder (`tests/conftest.py`), so tests never touch your `data/` folder. Several suites compare results with Python's `sqlite3`.
 
 ## Continuous Integration
 
@@ -439,6 +451,19 @@ RELEASE SAVEPOINT after_alice;
 COMMIT;
 ```
 
+**More queries**
+
+```sql
+SELECT dept_id, SUM(salary * 2) AS total FROM employees GROUP BY dept_id;
+SELECT name FROM employees AS a WHERE salary = (SELECT MAX(salary) FROM employees AS b WHERE b.dept_id = a.dept_id);
+SELECT name, RANK() OVER (PARTITION BY dept_id ORDER BY salary DESC) AS place FROM employees;
+WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5) SELECT x FROM n;
+CREATE TABLE top_paid AS SELECT id, salary FROM employees WHERE salary > 80000;
+EXPLAIN ANALYZE SELECT * FROM employees WHERE salary > 80000;
+```
+
+---
+
 ## Data Types
 
 | Type                              | Python equivalent                                | Storage size                          |
@@ -528,18 +553,13 @@ Imports write each table's pages as one batch. To save a copy of the database, s
 
 ## Transactions
 
-PyBase uses a two-phase atomic commit model:
-
-- `BEGIN` starts buffering `INSERT`, `UPDATE`, and `DELETE` operations
-- `COMMIT` runs Phase 1 (validate all operations) then Phase 2 (apply all operations)
-- If Phase 1 finds any violation, nothing is applied and the transaction is auto-cancelled
-- `ROLLBACK` discards the buffer; nothing is written
-- `SAVEPOINT name` creates a named restore point inside the active transaction
-- `ROLLBACK TO SAVEPOINT name` undoes back to that point without ending the transaction
-- `RELEASE SAVEPOINT name` discards a savepoint once it is no longer needed
-- `SELECT` always reads live committed data, even inside a transaction
-- `DROP TABLE` and `DROP DATABASE` are blocked inside a transaction
-- Nested transactions are not supported
+- `BEGIN` starts buffering `INSERT`, `UPDATE` and `DELETE`
+- Queries inside the transaction read a private temporary copy of the database with the pending changes applied
+- `COMMIT` replays every change on a fresh copy first. If one fails, the transaction is cancelled and nothing is applied
+- While applying, a journal in `data/.commit_journal/` holds the original table files. An error restores them at once, and a crash restores them at the next startup
+- `db.session()` returns another session on the same data. If a table you changed was changed by someone else first, your commit is cancelled with a conflict
+- `ROLLBACK`, `SAVEPOINT`, `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT` work on the buffered changes
+- `DROP TABLE` and `DROP DATABASE` are blocked, and nested transactions are not supported
 
 ---
 
@@ -605,10 +625,57 @@ python -m gui.main
 | Chart Tab      | Auto-renders bar, line, pie, scatter, or histogram from SELECT results                                                 |
 | ER Diagram Tab | Live entity-relationship diagram with crow's foot FK notation                                                          |
 | Schema Browser | All tables, column types, constraint tags, live row counts, right click actions, and column statistics on double click |
-| Query Plan     | Non-modal window showing the `EXPLAIN` output for a query                                                              |
+| Query Plan     | Non-modal window showing `EXPLAIN` or `EXPLAIN ANALYZE` output                                                         |
 | Status Bar     | Indicator when a transaction is active                                                                                 |
 
 Clicking a table in the schema browser loads `SELECT * FROM table_name;` into the editor. Right clicking a table offers refresh, rename, truncate, compact, and drop, with confirmation dialogs on destructive actions. Right clicking or double clicking a column offers index creation and a column statistics window showing count, null count, min/max/avg for numeric columns, distinct count for other types, and a per-value breakdown for `ENUM` columns.
+
+---
+
+## Query performance
+
+`python bench_query.py` on 5,000 rows, measured on one development machine before and after optimisation:
+
+| Operation                      | Before  | After   |
+| ------------------------------ | ------- | ------- |
+| Correlated subquery            | 36.57 s | 1.48 s  |
+| Join                           | 0.745 s | 0.020 s |
+| Range filter, 100 runs         | 0.582 s | 0.016 s |
+| Bulk insert with a primary key | 0.513 s | 0.038 s |
+
+---
+
+## Known Limitations
+
+**SQL**
+
+- One row per `INSERT`, with a value for every column in order. No column list
+- No window frames (`ROWS BETWEEN`). Recursive queries stop after 1,000 steps
+- No correlated subqueries in `UPDATE` or `DELETE`
+- `ORDER BY` does not accept column positions such as `ORDER BY 1`
+- `NULL` sorts last ascending and first descending
+- Plain `EXPLAIN` covers simple queries only. Use `EXPLAIN ANALYZE` for the rest, which runs the query
+- Exact duplicate rows are rejected, so a query with repeated rows cannot be saved as a table
+- `CREATE TABLE ... AS` creates no keys or constraints
+- Schema commands such as `CREATE TABLE` are not transactional: `ROLLBACK` does not undo them
+
+**Performance and scale**
+
+- Tables are held in memory
+- Indexes speed up filters on single-table queries only, not joins
+- Correlated subqueries still run once per distinct outer value
+- Single-row inserts check uniqueness by scanning the table
+- Reads inside a transaction copy the database, which is slow for large data
+
+**Transactions and concurrency**
+
+- Conflicts are detected per table, and only for tables the transaction changed
+- Not thread-safe, and not a full ACID implementation
+- The journal protects commits, not every single statement outside a transaction
+
+**Not included**
+
+- Network server, users and permissions, triggers and replication
 
 ---
 

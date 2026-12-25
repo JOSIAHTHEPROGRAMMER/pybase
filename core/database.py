@@ -1,3 +1,4 @@
+from storage import journal
 import copy
 import os
 from core.table import Table
@@ -28,6 +29,8 @@ class Database:
         """
         if not os.path.exists(self.folder):
             return
+
+        journal.recover(self.folder)  # undo a commit cut short
 
         for filename in os.listdir(self.folder):
             if filename.endswith(".schema"):

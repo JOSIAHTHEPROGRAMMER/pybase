@@ -1,5 +1,7 @@
-from query import expressions
-from query.importer import convert
+import copy
+import os
+import shutil
+import tempfile
 class Transaction:
     """
     Represents an active transaction with full SAVEPOINT support.
@@ -20,6 +22,7 @@ class Transaction:
         self.operations  = []
         self.savepoints  = {}  # name -> index into operations list at save time
         self.active      = True
+        self.seen        = {}  # table name -> fingerprint at first write
 
     def add(self, op_type: str, table_name: str, **kwargs):
         """
@@ -67,154 +70,93 @@ class Transaction:
             raise ValueError(f"Savepoint '{name}' does not exist.")
         del self.savepoints[name]
 
+    # ── private workspace ────────────────────────────────────────
+    # Pending changes are applied to a throwaway copy of the database, so
+    # the transaction can read them while nobody else can.
+
+    _copy = None        # (folder, database, committed_state, applied_ops)
+
+    @staticmethod
+    def fingerprint(table) -> int:
+        return hash(repr((table.columns, table.rows)))
+
+    def add_seen(self, db, table_name: str):
+        """Remember what a table looked like when we first changed it."""
+        if table_name in db.tables:
+            self.seen.setdefault(table_name,
+                                 self.fingerprint(db.tables[table_name]))
+
+    def workspace(self, db):
+        """A copy of the database with this transaction's changes applied."""
+        state = {n: self.fingerprint(t) for n, t in db.tables.items()}
+        if self._copy:
+            _, work, old_state, applied = self._copy
+            if old_state != state or applied != self.operations[:len(applied)]:
+                self.close()  # someone committed, or we rolled back
+        if not self._copy:
+            folder = tempfile.TemporaryDirectory()
+            for name in os.listdir(db.folder):
+                if name.endswith((".db", ".schema")) or name in (
+                        "views.json", "custom_types.json", "procedures.json"):
+                    shutil.copy(os.path.join(db.folder, name), folder.name)
+            self._copy = (folder, type(db)(folder.name), state, [])
+
+        folder, work, state, applied = self._copy
+        try:
+            for op in self.operations[len(applied):]:
+                self._apply(work, op)
+                applied.append(op)
+        except Exception:
+            self.close()
+            raise
+        return work
+
+    def close(self):
+        if self._copy:
+            self._copy[0].cleanup()
+            self._copy = None
+
+    @staticmethod
+    def _apply(db, op) -> str:
+        name, args = op["table"], copy.deepcopy(op["args"])
+        table = db.get_table(name)
+        if op["type"] == "insert":
+            table.insert(args["row"], db=db)
+            return f"Row inserted into '{name}'."
+        if op["type"] == "delete":
+            count = table.delete(args["conditions"], db=db)
+            return f"{count} row(s) deleted from '{name}'."
+        count = table.update(args["assignments"], args["conditions"], db=db)
+        return f"{count} row(s) updated in '{name}'."
+
     def commit(self, db) -> list:
         """
-        Commit all buffered operations atomically.
-
-        Phase 1 validates every operation before Phase 2 applies any.
-        If validation fails the transaction is auto-cancelled and nothing lands.
+        Apply all changes or none. They are tried on the private copy first.
+        If another session changed a table we wrote to, the first to commit
+        wins and this transaction is cancelled.
         """
         try:
-            self._validate_all(db)
-        except Exception:
+            for name, seen in self.seen.items():
+                if (name not in db.tables
+                        or self.fingerprint(db.tables[name]) != seen):
+                    raise ValueError(
+                        f"Conflict: '{name}' was changed by another session. "
+                        "Transaction cancelled, please retry.")
+            self.close()
+            self.workspace(db)  # raises on the first change that cannot apply
+            return [self._apply(db, op) for op in self.operations]
+        finally:
+            self.close()
             self.operations.clear()
             self.savepoints.clear()
             self.active = False
-            raise
-
-        results = []
-
-        for op in self.operations:
-            table = db.get_table(op["table"])
-
-            if op["type"] == "insert":
-                table.insert(op["args"]["row"], db=db)
-                results.append(f"Row inserted into '{op['table']}'.")
-
-            elif op["type"] == "delete":
-                count = table.delete(op["args"]["conditions"], db=db)
-                results.append(f"{count} row(s) deleted from '{op['table']}'.")
-
-            elif op["type"] == "update":
-                count = table.update(
-                    op["args"]["assignments"],
-                    op["args"]["conditions"],
-                    db=db
-                )
-                results.append(f"{count} row(s) updated in '{op['table']}'.")
-
-        self.active = False
-        return results
-
-    def _validate_all(self, db):
-        """
-        Validate every buffered operation without applying any of them.
-        Raises on the first violation found.
-        """
-        for op in self.operations:
-            table   = db.get_table(op["table"])
-            op_type = op["type"]
-
-            if op_type == "insert":
-                row = op["args"]["row"]
-
-                if len(row) != len(table.columns):
-                    raise ValueError(
-                        f"Expected {len(table.columns)} values, got {len(row)}."
-                    )
-
-                for value, (col_name, col_type) in zip(row, table.columns):
-                    expected = table.SUPPORTED_TYPES[col_type]
-                    if value is not None and not isinstance(value, expected):
-                        raise TypeError(
-                            f"Column '{col_name}' expects '{col_type}', "
-                            f"got '{type(value).__name__}'."
-                        )
-
-                if table.primary_key is not None:
-                    pk_idx = next(
-                        i for i, (n, _) in enumerate(table.columns)
-                        if n == table.primary_key
-                    )
-                    if row[pk_idx] is None:
-                        raise ValueError(
-                            f"PRIMARY KEY column '{table.primary_key}' cannot be NULL."
-                        )
-
-                if row in table.rows:
-                    raise ValueError("Duplicate row insertion is not allowed.")
-
-                col_index = table._build_column_index()
-                for unique_col in table.unique_columns:
-                    idx = col_index[unique_col]
-                    for existing in table.rows:
-                        if existing[idx] == row[idx]:
-                            raise ValueError(
-                                f"Duplicate value for UNIQUE column '{unique_col}'."
-                            )
-
-                table._validate_not_null(row)
-                table._validate_composite_primary_key(row)
-                table._validate_composite_unique(row)
-                table._validate_check_constraints(row)
-                table._validate_foreign_keys(row, db)
-
-            elif op_type == "update":
-                assignments = op["args"]["assignments"]
-                col_index   = table._build_column_index()
-                col_types   = {name: ctype for name, ctype in table.columns}
-
-                for col, value in assignments:
-                    if col not in col_index:
-                        raise ValueError(f"Column '{col}' does not exist.")
-
-                    if isinstance(value, dict):  # computed per row: try it first
-                        for row in table.rows:
-                            if not table._matches_conditions(
-                                    row, op["args"]["conditions"], col_index):
-                                continue
-                            if value["type"] == "expr":
-                                result = convert(expressions.value(
-                                    value["node"], row, col_index), col_types[col])
-                                if result is None and (col == table.primary_key
-                                        or col in table.not_null_columns):
-                                    raise ValueError(f"Column '{col}' cannot be set to NULL.")
-                            elif row[col_index[col]] is None:
-                                raise ValueError(
-                                    f"Cannot apply arithmetic update to NULL value in column '{col}'.")
-                        continue
-
-                    expected = table.SUPPORTED_TYPES[col_types[col].split("(")[0]]
-                    if value is not None and not isinstance(value, expected):
-                        raise TypeError(
-                            f"Column '{col}' expects '{col_types[col]}', "
-                            f"got '{type(value).__name__}'."
-                        )
-
-                    if col == table.primary_key and value is None:
-                        raise ValueError(
-                            f"PRIMARY KEY column '{table.primary_key}' cannot be NULL."
-                        )
-
-                    if col in table.not_null_columns and value is None:
-                        raise ValueError(f"Column '{col}' cannot be set to NULL.")
-
-            elif op_type == "delete":
-                conditions = op["args"]["conditions"]
-                col_index  = table._build_column_index()
-
-                for condition in conditions:
-                    if condition.get("type") == "simple":
-                        if condition["column"] not in col_index:
-                            raise ValueError(
-                                f"Column '{condition['column']}' does not exist."
-                            )
 
     def rollback(self):
         """
         Discard all buffered operations and all savepoints.
         Nothing was written to disk so nothing needs to be undone.
         """
+        self.close()
         self.operations.clear()
         self.savepoints.clear()
         self.active = False

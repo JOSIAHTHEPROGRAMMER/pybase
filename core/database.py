@@ -1,3 +1,4 @@
+import copy
 import os
 from core.table import Table
 from storage.schema_manager import SchemaManager
@@ -305,6 +306,21 @@ class Database:
         table.rename(new_name)
         self.tables[new_name] = table
         del self.tables[old_name]
+
+    def session(self):
+        """
+        Another connection to the same data with its own transaction.
+        Sessions are for one thread; this is not thread safety.
+        """
+        other = copy.copy(self)
+        other.current_transaction = None
+        return other
+
+    def reading(self):
+        """What queries should see: committed data plus our own changes."""
+        if self.in_transaction() and self.current_transaction.operations:
+            return self.current_transaction.workspace(self)
+        return self
 
     def begin_transaction(self):
         """

@@ -57,7 +57,7 @@ def _substitute_params(statement: str, params: list, args: list) -> str:
 
 
 def _select_rows_and_columns(command: str, db):
-    names, rows = Engine(db).query(command)
+    names, rows = Engine(db.reading()).query(command)
     return [list(r) for r in rows], names
 
 
@@ -159,7 +159,7 @@ def execute_statement(command: str, db, on_result, confirm=None,
                           command)
         analyze = re.match(r"(?is)^EXPLAIN\s+ANALYZE\s+(.+)$", command)
         if analyze:
-            engine = Engine(db)
+            engine = Engine(db.reading())
             started = time.perf_counter()
             _, rows = engine.query(analyze[1])
             elapsed = (time.perf_counter() - started) * 1000
@@ -328,6 +328,7 @@ def execute_statement(command: str, db, on_result, confirm=None,
             table_name, row = parse_insert(command)
 
             if db.in_transaction():
+                db.current_transaction.add_seen(db, table_name)
                 db.current_transaction.add("insert", table_name, row=row)
                 on_result([], [], f"Queued: INSERT into '{table_name}'.")
             else:
@@ -346,8 +347,10 @@ def execute_statement(command: str, db, on_result, confirm=None,
 
         elif cmd_upper.startswith("DELETE FROM"):
             table_name, conditions = parse_delete(command)
+            resolve_subqueries(conditions, db.reading())
 
             if db.in_transaction():
+                db.current_transaction.add_seen(db, table_name)
                 db.current_transaction.add("delete", table_name, conditions=conditions)
                 on_result([], [], f"Queued: DELETE from '{table_name}'.")
             else:
@@ -356,8 +359,10 @@ def execute_statement(command: str, db, on_result, confirm=None,
 
         elif cmd_upper.startswith("UPDATE"):
             table_name, assignments, conditions = parse_update(command)
+            resolve_subqueries(conditions, db.reading())
 
             if db.in_transaction():
+                db.current_transaction.add_seen(db, table_name)
                 db.current_transaction.add(
                     "update", table_name,
                     assignments=assignments, conditions=conditions

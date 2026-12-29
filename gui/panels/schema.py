@@ -1,11 +1,13 @@
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QTreeWidget,
-    QTreeWidgetItem, QLabel, QMenu, QMessageBox, QInputDialog
+    QTreeWidgetItem, QLabel, QMenu, QMessageBox, QInputDialog, QHeaderView,
+    QAbstractItemView
 )
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QColor
 from gui.widgets.font import get_mono_font
+from gui.widgets.text import wrap_type
 from gui.widgets.column_stats_dialog import ColumnStatsDialog
 
 BACKGROUND   = "#0f0f0f"
@@ -42,6 +44,12 @@ class SchemaPanel(QWidget):
         self.tree.setFont(get_mono_font(11))
 
         self.tree.setIndentation(16)
+
+        # Never shorten text with "...": size the column to fit and scroll
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.tree.setStyleSheet(f"""
             QTreeWidget {{
                 background-color: {BACKGROUND};
@@ -85,7 +93,8 @@ class SchemaPanel(QWidget):
             row_label = f"1 row" if row_count == 1 else f"{row_count} rows"
 
             # Table root - name + row count
-            table_item = QTreeWidgetItem([f"  {table_name}  ({row_label})"])
+            gap = "\n  " if len(table_name) > 18 else "  "
+            table_item = QTreeWidgetItem([f"  {table_name}{gap}({row_label})"])
             table_item.setData(0, Qt.ItemDataRole.UserRole, {"type": "table", "table": table_name})
             table_item.setFont(0, QFont("Segoe UI", 11, QFont.Weight.Bold))
             table_item.setForeground(0, QColor(TEXT_PRIMARY))
@@ -101,8 +110,13 @@ class SchemaPanel(QWidget):
 
                 tag_str = f"  [{', '.join(tags)}]" if tags else ""
                 label = f"    {col_name}  {col_type}{tag_str}"
+                if len(label) > 30:
+                    # Long name or enum: put the type on its own line(s)
+                    type_lines = "\n        ".join(wrap_type(col_type, 22))
+                    label = f"    {col_name}{tag_str}\n        {type_lines}"
 
                 col_item = QTreeWidgetItem([label])
+                col_item.setToolTip(0, f"{col_name}  {col_type}{tag_str}")
                 col_item.setData(0, Qt.ItemDataRole.UserRole, {"type": "column", "table": table_name, "column": col_name})
                 col_item.setForeground(0, QColor(TEXT_MUTED))
                 col_item.setFont(0, get_mono_font(10))

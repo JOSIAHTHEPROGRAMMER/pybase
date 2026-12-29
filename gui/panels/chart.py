@@ -3,6 +3,7 @@ from PyQt6.QtWidgets import (
     QLabel, QComboBox
 )
 from PyQt6.QtCore import Qt
+import textwrap
 
 BACKGROUND   = "#0f0f0f"
 PANEL        = "#1a1a1a"
@@ -96,7 +97,7 @@ class ChartPanel(QWidget):
 
         layout.addLayout(toolbar)
 
-        self.figure = Figure(facecolor=PANEL)
+        self.figure = Figure(facecolor=PANEL, layout="tight")
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setStyleSheet(f"background-color: {PANEL};")
         layout.addWidget(self.canvas)
@@ -168,6 +169,20 @@ class ChartPanel(QWidget):
         ax.yaxis.grid(True, color=BORDER, zorder=0, alpha=0.6)
         ax.set_axisbelow(True)
 
+    def _set_category_ticks(self, ax, labels):
+        """Label the x axis without letting neighbouring labels collide."""
+        step = max(1, -(-len(labels) // 20))  # show at most about 20 labels
+        shown = list(range(0, len(labels), step))
+        angled = len(shown) > 6 or any(len(labels[i]) > 10 for i in shown)
+        ax.set_xticks(shown)
+        ax.set_xticklabels(
+            [textwrap.fill(labels[i], 18) for i in shown],
+            rotation=35 if angled else 0,
+            ha="right" if angled else "center",
+            rotation_mode="anchor" if angled else "default",
+            fontsize=8
+        )
+
     def _render(self, columns, rows):
         """
         Decide which chart type to render based on the selector and data shape.
@@ -209,7 +224,6 @@ class ChartPanel(QWidget):
             success = self._draw_histogram(num_cols, rows)
 
         if success:
-            self.figure.tight_layout(pad=1.5)
             self.canvas.draw()
             self.canvas.show()
             self.placeholder.hide()
@@ -266,7 +280,7 @@ class ChartPanel(QWidget):
         ax = self.figure.add_subplot(111)
         self._style_ax(ax)
 
-        bars = ax.bar(labels, values, color=ACCENT, width=0.55, zorder=2)
+        bars = ax.bar(range(len(values)), values, color=ACCENT, width=0.55, zorder=2)
 
         ax.set_xlabel(str_name if str_cols else "Row", color=TEXT_MUTED, fontsize=10)
         ax.set_ylabel(num_name, color=TEXT_MUTED, fontsize=10)
@@ -275,9 +289,7 @@ class ChartPanel(QWidget):
             color=TEXT_PRIMARY, fontsize=11, pad=10
         )
 
-        if len(labels) > 8:
-            ax.set_xticks(range(len(labels)))
-            ax.set_xticklabels(labels, rotation=35, ha="right", fontsize=8)
+        self._set_category_ticks(ax, labels)
 
         max_val = max(values) if values else 1
         for bar, val in zip(bars, values):
@@ -320,13 +332,7 @@ class ChartPanel(QWidget):
             ax.plot(xs, values, color=color, linewidth=2,
                     marker="o", markersize=5, label=num_name, zorder=3)
 
-        ax.set_xticks(x_vals)
-        ax.set_xticklabels(
-            x_labels,
-            rotation=35 if len(x_labels) > 8 else 0,
-            ha="right" if len(x_labels) > 8 else "center",
-            fontsize=8
-        )
+        self._set_category_ticks(ax, x_labels)
 
         ax.set_title("Line Chart", color=TEXT_PRIMARY, fontsize=11, pad=10)
 
@@ -367,12 +373,20 @@ class ChartPanel(QWidget):
 
         wedges, texts, autotexts = ax.pie(
             values,
-            labels=labels,
+            labels=None if len(values) > 5 else [textwrap.fill(l, 16) for l in labels],
             colors=colors,
             autopct="%1.1f%%",
             startangle=140,
             wedgeprops={"edgecolor": BACKGROUND, "linewidth": 1.5}
         )
+
+        # Many slices would pile their labels up, so list them in a legend
+        if len(values) > 5:
+            ax.legend(
+                wedges, labels, loc="center left", bbox_to_anchor=(1.0, 0.5),
+                facecolor=PANEL, edgecolor=BORDER,
+                labelcolor=TEXT_PRIMARY, fontsize=8
+            )
 
         for text in texts:
             text.set_color(TEXT_PRIMARY)

@@ -1,11 +1,12 @@
 from PyQt6.QtWidgets import (
     QPlainTextEdit, QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
-     QHeaderView, QTabWidget, QPushButton, QFileDialog, QMessageBox
+     QTabWidget, QPushButton, QFileDialog, QMessageBox
 )
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import  QColor
 import csv
 
+from gui.widgets.fit_table import FitTable
 from gui.widgets.font import get_mono_font
 from query.exporter import RESULT_KINDS, export_result
 BACKGROUND   = "#0f0f0f"
@@ -132,7 +133,7 @@ class ResultsPanel(QWidget):
         toolbar.addWidget(self.export_btn)
         layout.addLayout(toolbar)
 
-        self.table = QTableWidget()
+        self.table = FitTable()
         self.table.setFont(get_mono_font(11))
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -152,10 +153,6 @@ class ResultsPanel(QWidget):
                 font-size: 10px;
             }}
         """)
-
-        self.table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
-        )
 
         self.table.setStyleSheet(f"""
             QTableWidget {{
@@ -199,6 +196,10 @@ class ResultsPanel(QWidget):
         ER diagram is always live and doesn't need data passed to it.
         """
         self.message.setPlainText(message)
+        # Grow for long messages (up to about five lines, then scroll)
+        lines = int(self.message.document().size().height())
+        needed = lines * self.message.fontMetrics().lineSpacing() + 16
+        self.message.setFixedHeight(max(36, min(needed, 110)))
 
         if message.startswith("Error"):
             self.message.setStyleSheet(f"""
@@ -280,6 +281,8 @@ class ResultsPanel(QWidget):
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
                 )
                 self.table.setItem(row_idx, col_idx, item)
+
+        self.table.fit_columns()
 
 
     def refresh_er(self):

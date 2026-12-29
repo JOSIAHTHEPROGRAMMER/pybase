@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QComboBox, QPushButton, QLabel
 )
 from PyQt6.QtGui import QFont
+from PyQt6.QtCore import Qt
 
 BACKGROUND   = "#0f0f0f"
 PANEL        = "#1a1a1a"
@@ -110,6 +111,10 @@ class QueryHistoryBar(QWidget):
             if len(preview) > 60:
                 preview = preview[:60] + "..."
             self.dropdown.addItem(f"[{ts}]  {preview}", userData=query)
+            # Hovering an entry shows the whole query
+            self.dropdown.setItemData(
+                self.dropdown.count() - 1, query, Qt.ItemDataRole.ToolTipRole
+            )
 
         self.dropdown.blockSignals(False)
 

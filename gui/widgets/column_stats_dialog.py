@@ -1,7 +1,8 @@
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QFrame
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QFrame, QScrollArea, QWidget
 from PyQt6.QtCore import Qt
 
 from gui.widgets.font import get_mono_font
+from gui.widgets.text import wrap_type
 
 BACKGROUND   = "#0f0f0f"
 PANEL        = "#1a1a1a"
@@ -29,13 +30,28 @@ class ColumnStatsDialog(QDialog):
                 background-color: {BACKGROUND};
                 color: {TEXT_PRIMARY};
             }}
+            QScrollArea, QWidget#stats_content {{
+                background-color: {BACKGROUND};
+            }}
         """)
 
-        layout = QVBoxLayout(self)
+        # Scroll instead of squashing rows together when there are many values
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        content.setObjectName("stats_content")
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
-        header = QLabel(f"{table_name}.{stats['column']}  ({stats['type']})")
+        type_text = "\n".join(wrap_type(stats["type"], 36))
+        header = QLabel(f"{table_name}.{stats['column']}\n({type_text})")
         header.setStyleSheet(
             f"color: {ACCENT}; font-size: 13px; font-weight: 600;"
         )

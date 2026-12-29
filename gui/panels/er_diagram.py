@@ -1,5 +1,7 @@
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QScrollArea, QFrame
 from PyQt6.QtCore import Qt
+
+from gui.widgets.text import wrap_type
 
 BACKGROUND   = "#0f0f0f"
 PANEL        = "#1a1a1a"
@@ -9,12 +11,24 @@ TEXT_PRIMARY = "#ededed"
 TEXT_MUTED   = "#a0a0a0"
 FK_COLOR     = "#60a5fa"
 
+# Layout sizes. One data unit is one inch, so text never shrinks or grows
+# relative to the boxes around it.
+DPI      = 100
+HEADER_H = 0.40
+LINE_H   = 0.18
+ROW_PAD  = 0.10
+PAD      = 0.14
+MARKER   = 0.34   # room a relationship symbol needs beside a box
+LANE     = 0.12   # spacing between parallel relationship lines
+
 try:
     import matplotlib
     matplotlib.use("QtAgg")
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from matplotlib.figure import Figure
     from matplotlib.patches import FancyBboxPatch
+    from matplotlib.textpath import TextPath
+    from matplotlib.font_manager import FontProperties
     MATPLOTLIB_AVAILABLE = True
 except ImportError:
     MATPLOTLIB_AVAILABLE = False
@@ -25,8 +39,9 @@ class ERDiagramPanel(QWidget):
     Entity Relationship diagram panel.
 
     Renders a live diagram of all tables and their columns.
-    Detects foreign key relationships by matching columns named
-    <table>_id or <table>id to primary keys in other tables.
+    Draws a line for every foreign key declared with REFERENCES.
+    Boxes are sized from their text, and lines run only through the gaps
+    between boxes, so nothing is drawn over a name or a type.
     Draws crow foot notation on relationship lines.
     Refreshes automatically after every DDL operation.
     """
@@ -50,10 +65,15 @@ class ERDiagramPanel(QWidget):
             self.layout_.addWidget(msg)
             return
 
-        self.figure = Figure(facecolor=BACKGROUND)
+        self.figure = Figure(facecolor=BACKGROUND, dpi=DPI)
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setStyleSheet(f"background-color: {BACKGROUND};")
-        self.layout_.addWidget(self.canvas)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.scroll.setStyleSheet(f"QScrollArea {{ background-color: {BACKGROUND}; }}")
+        self.scroll.setWidget(self.canvas)
+        self.layout_.addWidget(self.scroll)
 
         self.placeholder = QLabel(
             "No tables yet.\n\nCreate a table to see the ER diagram."
@@ -87,54 +107,78 @@ class ERDiagramPanel(QWidget):
 
         return relationships
 
-    def _draw_crow_foot(self, ax, x, y, direction, color):
-        """
-        Draw a crow foot symbol representing the many side of a relationship.
-        The foot consists of three lines fanning outward from a point.
-        A vertical bar is drawn just inside the foot for the mandatory marker.
-        Direction is either left or right indicating which way the foot faces.
-        """
-        size  = 0.22
-        bar_x = 0.10
+    def _draw_bar(self, ax, x, y):
+        ax.plot([x, x], [y - 0.09, y + 0.09],
+                color=FK_COLOR, linewidth=1.8, zorder=7, solid_capstyle="round")
 
-        if direction == "right":
-            ax.plot([x + bar_x, x + bar_x], [y - 0.09, y + 0.09],
-                    color=color, linewidth=1.8, zorder=7, solid_capstyle="round")
-            ax.plot([x, x + size], [y, y],
-                    color=color, linewidth=1.4, zorder=7)
-            ax.plot([x, x + size], [y, y + 0.11],
-                    color=color, linewidth=1.4, zorder=7)
-            ax.plot([x, x + size], [y, y - 0.11],
-                    color=color, linewidth=1.4, zorder=7)
-        else:
-            ax.plot([x - bar_x, x - bar_x], [y - 0.09, y + 0.09],
-                    color=color, linewidth=1.8, zorder=7, solid_capstyle="round")
-            ax.plot([x, x - size], [y, y],
-                    color=color, linewidth=1.4, zorder=7)
-            ax.plot([x, x - size], [y, y + 0.11],
-                    color=color, linewidth=1.4, zorder=7)
-            ax.plot([x, x - size], [y, y - 0.11],
-                    color=color, linewidth=1.4, zorder=7)
-
-    def _draw_one_marker(self, ax, x, y, direction, color):
+    def _draw_crow_foot(self, ax, x, y, side):
         """
-        Draw a double vertical bar representing the one side of a relationship.
-        Two parallel vertical lines are drawn near the connection point.
-        Direction is either left or right indicating which side the table is on.
+        Many side: three toes touching the box, plus a bar for mandatory.
+        side is +1 when the line leaves the right of the box, -1 for the left.
         """
-        g1 = 0.07
-        g2 = 0.14
+        tip = x + side * 0.18
+        for toe in (y - 0.09, y, y + 0.09):
+            ax.plot([tip, x], [y, toe], color=FK_COLOR, linewidth=1.4, zorder=7)
+        self._draw_bar(ax, x + side * 0.24, y)
 
-        if direction == "right":
-            ax.plot([x + g1, x + g1], [y - 0.09, y + 0.09],
-                    color=color, linewidth=1.8, zorder=7, solid_capstyle="round")
-            ax.plot([x + g2, x + g2], [y - 0.09, y + 0.09],
-                    color=color, linewidth=1.8, zorder=7, solid_capstyle="round")
-        else:
-            ax.plot([x - g1, x - g1], [y - 0.09, y + 0.09],
-                    color=color, linewidth=1.8, zorder=7, solid_capstyle="round")
-            ax.plot([x - g2, x - g2], [y - 0.09, y + 0.09],
-                    color=color, linewidth=1.8, zorder=7, solid_capstyle="round")
+    def _draw_one_marker(self, ax, x, y, side):
+        """One side: a double bar next to the box."""
+        self._draw_bar(ax, x + side * 0.08, y)
+        self._draw_bar(ax, x + side * 0.15, y)
+
+    @staticmethod
+    def _text_width(text, size, **font):
+        """Width in inches that text will take when drawn."""
+        if not text.strip():
+            return 0.0
+        path = TextPath((0, 0), text.replace("$", "S"), size=size,
+                        prop=FontProperties(**font))
+        return path.get_extents().width / 72
+
+    def _measure_table(self, table_name, table, fk_columns):
+        """Work out the rows of one box and how wide its columns must be."""
+        rows = []
+        for col_name, col_type in table.columns:
+            is_pk = col_name == table.primary_key
+            is_fk = (table_name, col_name) in fk_columns
+
+            tags = []
+            if col_name in table.unique_columns and not is_pk:
+                tags.append("UQ")
+            if table.index_manager.has_index(col_name):
+                tags.append("IDX")
+            badge = f"  [{', '.join(tags)}]" if tags else ""
+
+            lines = wrap_type(col_type, 26)
+            rows.append({
+                "column": col_name,
+                "prefix": "PK" if is_pk else "FK" if is_fk else "",
+                "name":   f"{col_name}{badge}",
+                "type":   "\n".join(lines),
+                "height": len(lines) * LINE_H + ROW_PAD,
+                "color":  ACCENT if is_pk else FK_COLOR if is_fk else TEXT_PRIMARY,
+            })
+
+        name_w = max((self._text_width(r["name"], 8.5) for r in rows), default=0)
+        type_w = max((self._text_width(line, 8, style="italic")
+                      for r in rows for line in r["type"].split("\n")), default=0)
+        body_w = PAD + 0.30 + name_w + 0.30 + type_w + PAD
+        head_w = self._text_width(table_name, 10, weight="bold") + 2 * PAD
+
+        return {
+            "rows":   rows,
+            "width":  max(body_w, head_w, 2.0),
+            "height": HEADER_H + sum(r["height"] for r in rows) + 2 * ROW_PAD,
+        }
+
+    def _row_centre(self, box, column):
+        """y position of the middle of a column's row."""
+        y = box["y"] - HEADER_H - ROW_PAD
+        for row in box["rows"]:
+            if row["column"] == column:
+                return y - row["height"] / 2
+            y -= row["height"]
+        return box["y"] - HEADER_H / 2
 
     def refresh(self):
         """
@@ -146,198 +190,152 @@ class ERDiagramPanel(QWidget):
             return
 
         self.figure.clear()
-        tables = list(self.db.tables.items())
 
-        if not tables:
-            self.canvas.hide()
+        if not self.db.tables:
+            self.scroll.hide()
             self.placeholder.show()
             return
 
         self.placeholder.hide()
-        self.canvas.show()
+        self.scroll.show()
 
-        ax = self.figure.add_subplot(111)
-        ax.set_facecolor(BACKGROUND)
-        self.figure.patch.set_facecolor(BACKGROUND)
-        ax.axis("off")
-
-        relationships = self._detect_relationships()
-      #  print(f"Detected relationships: {relationships}")
-
-        fk_columns = {
-            (from_table, from_col)
-            for from_table, from_col, _, _ in relationships
-        }
-
-        cols_per_row = 3
-        box_w        = 3.2
-        header_h     = 0.45
-        row_h        = 0.36
-        col_gap      = 1.8
-        row_gap      = 1.2
-        pad          = 0.20
+        relationships = [r for r in self._detect_relationships()
+                         if r[2] in self.db.tables]
+        fk_columns = {(r[0], r[1]) for r in relationships}
 
         sorted_tables = sorted(self.db.tables.items())
-        max_cols      = max(len(t.columns) for _, t in sorted_tables)
+        ncols = min(3, len(sorted_tables))
+        nrows = (len(sorted_tables) + ncols - 1) // ncols
 
-        box_meta = {}
+        boxes = {}
+        for i, (name, table) in enumerate(sorted_tables):
+            box = self._measure_table(name, table, fk_columns)
+            box["col"], box["row"] = i % ncols, i // ncols
+            boxes[name] = box
 
-        for i, (table_name, table) in enumerate(sorted_tables):
-            col_pos = i % cols_per_row
-            row_pos = i // cols_per_row
+        # Every box in a column shares the widest width
+        col_w = [max(b["width"] for b in boxes.values() if b["col"] == c)
+                 for c in range(ncols)]
+        row_h = [max(b["height"] for b in boxes.values() if b["row"] == r)
+                 for r in range(nrows)]
 
-            box_h = header_h + pad * 2 + len(table.columns) * row_h
-            x     = col_pos * (box_w + col_gap)
-            y     = -(row_pos * (max_cols * row_h + header_h + pad * 2 + row_gap))
-
-            box_meta[table_name] = (x, y, box_w, box_h)
-
-        for table_name, table in sorted_tables:
-            x, y, w, h = box_meta[table_name]
-
-            outer = FancyBboxPatch(
-                (x, y - h), w, h,
-                boxstyle="round,pad=0.05",
-                facecolor=PANEL,
-                edgecolor=BORDER,
-                linewidth=1.5,
-                zorder=2
-            )
-            ax.add_patch(outer)
-
-            header_bar = FancyBboxPatch(
-                (x, y - header_h), w, header_h,
-                boxstyle="round,pad=0.03",
-                facecolor="#0d1f1a",
-                edgecolor=ACCENT,
-                linewidth=1.8,
-                zorder=3
-            )
-            ax.add_patch(header_bar)
-
-            ax.text(
-                x + w / 2, y - header_h / 2,
-                table_name,
-                ha="center", va="center",
-                fontsize=10, fontweight="bold",
-                color=ACCENT, zorder=4
-            )
-
-            for j, (col_name, col_type) in enumerate(table.columns):
-                cy = y - header_h - pad - j * row_h - row_h / 2
-
-                is_pk = col_name == table.primary_key
-                is_fk = (table_name, col_name) in fk_columns
-                is_uq = col_name in table.unique_columns and not is_pk
-
-                if is_pk:
-                    col_color = ACCENT
-                    label_prefix = "PK  "
-                elif is_fk:
-                    col_color = FK_COLOR
-                    label_prefix = "FK  "
-                else:
-                    col_color = TEXT_PRIMARY
-                    label_prefix = "      "
-
-                tags = []
-                if is_uq:
-                    tags.append("UQ")
-                if table.index_manager.has_index(col_name):
-                    tags.append("IDX")
-
-                badge = f"  [{', '.join(tags)}]" if tags else ""
-
-                ax.text(
-                    x + 0.18, cy,
-                    f"{label_prefix}{col_name}{badge}",
-                    ha="left", va="center",
-                    fontsize=8.5, color=col_color, zorder=4
-                )
-
-                ax.text(
-                    x + w - 0.14, cy,
-                    col_type,
-                    ha="right", va="center",
-                    fontsize=8, color=TEXT_MUTED,
-                    style="italic", zorder=4
-                )
-
-                if j < len(table.columns) - 1:
-                    sep_y = cy - row_h / 2
-                    ax.plot(
-                        [x + 0.10, x + w - 0.10],
-                        [sep_y, sep_y],
-                        color=BORDER, linewidth=0.5, zorder=3
-                    )
-
+        # Plan each line: which gap beside each box it uses (gutter g is left of
+        # column g) and, if the two differ, the gap between rows it crosses in
+        gutter_lanes = [0] * (ncols + 1)
+        channel_lanes = [0] * nrows
+        routes = []
         for from_table, from_col, to_table, to_col in relationships:
-            if from_table not in box_meta or to_table not in box_meta:
-                continue
-
-            fx, fy, fw, fh = box_meta[from_table]
-            tx, ty, tw, th = box_meta[to_table]
-
-            from_table_obj = self.db.tables[from_table]
-            fk_idx = next(
-                (i for i, (c, _) in enumerate(from_table_obj.columns) if c == from_col),
-                0
-            )
-            fk_cy = fy - header_h - pad - fk_idx * row_h - row_h / 2
-
-            to_table_obj = self.db.tables[to_table]
-            pk_idx = next(
-                (i for i, (c, _) in enumerate(to_table_obj.columns) if c == to_col),
-                0
-            )
-            pk_cy = ty - header_h - pad - pk_idx * row_h - row_h / 2
-
-            fk_center_x = fx + fw / 2
-            pk_center_x = tx + tw / 2
-
-            if fk_center_x > pk_center_x:
-                x_from     = fx
-                x_to       = tx + tw
-                crow_dir   = "left"
-                one_dir    = "right"
+            a, b = boxes[from_table], boxes[to_table]
+            if b["col"] > a["col"]:
+                side_a, side_b = 1, -1
+            elif b["col"] < a["col"]:
+                side_a, side_b = -1, 1
             else:
-                x_from     = fx + fw
-                x_to       = tx
-                crow_dir   = "right"
-                one_dir    = "left"
+                side_a, side_b = 1, 1
+            g_a = a["col"] + (side_a > 0)
+            g_b = b["col"] + (side_b > 0)
 
-            mid_x = (x_from + x_to) / 2
+            lane_a = gutter_lanes[g_a]
+            gutter_lanes[g_a] += 1
+            lane_b = channel = None
+            if g_a != g_b:
+                lane_b = gutter_lanes[g_b]
+                gutter_lanes[g_b] += 1
+                channel = (b["row"], channel_lanes[b["row"]])
+                channel_lanes[b["row"]] += 1
+            routes.append((a, b, from_col, to_col, side_a, side_b,
+                           g_a, lane_a, g_b, lane_b, channel))
 
-            ax.plot(
-                [x_from, mid_x],
-                [fk_cy, fk_cy],
-                color=FK_COLOR, linewidth=1.4,
-                linestyle="dashed", zorder=5, alpha=0.85
+        gutter_w = [2 * MARKER + max(n, 1) * LANE for n in gutter_lanes]
+        channel_h = [0.40 + n * LANE for n in channel_lanes]
+
+        # Positions, measured from the top left corner
+        col_x, x = [], 0.0
+        for c in range(ncols):
+            x += gutter_w[c]
+            col_x.append(x)
+            x += col_w[c]
+        total_w = x + gutter_w[ncols]
+
+        row_top, channel_top, y = [], [], 0.0
+        for r in range(nrows):
+            channel_top.append(y)
+            y -= channel_h[r]
+            row_top.append(y)
+            y -= row_h[r]
+        total_h = -y + 0.30
+
+        for box in boxes.values():
+            box["x"], box["y"] = col_x[box["col"]], row_top[box["row"]]
+            box["width"] = col_w[box["col"]]
+
+        def lane_x(gutter, lane):
+            left = col_x[gutter - 1] + col_w[gutter - 1] if gutter else 0.0
+            return left + MARKER + (lane + 0.5) * LANE
+
+        # The canvas is exactly as big as the diagram; the scroll area handles the rest
+        self.figure.set_size_inches(total_w, total_h, forward=False)
+        self.canvas.setFixedSize(int(total_w * DPI), int(total_h * DPI))
+
+        ax = self.figure.add_axes((0, 0, 1, 1))
+        ax.set_xlim(0, total_w)
+        ax.set_ylim(-total_h, 0)
+        ax.axis("off")
+        self.figure.patch.set_facecolor(BACKGROUND)
+
+        for table_name, box in boxes.items():
+            x, y, w, h = box["x"], box["y"], box["width"], box["height"]
+
+            ax.add_patch(FancyBboxPatch(
+                (x, y - h), w, h, boxstyle="round,pad=0.02",
+                facecolor=PANEL, edgecolor=BORDER, linewidth=1.5, zorder=2
+            ))
+            ax.add_patch(FancyBboxPatch(
+                (x, y - HEADER_H), w, HEADER_H, boxstyle="round,pad=0.02",
+                facecolor="#0d1f1a", edgecolor=ACCENT, linewidth=1.8, zorder=3
+            ))
+            ax.text(
+                x + w / 2, y - HEADER_H / 2, table_name,
+                ha="center", va="center", fontsize=10, fontweight="bold",
+                color=ACCENT, zorder=4, parse_math=False
             )
-            ax.plot(
-                [mid_x, mid_x],
-                [fk_cy, pk_cy],
-                color=FK_COLOR, linewidth=1.4,
-                linestyle="dashed", zorder=5, alpha=0.85
-            )
-            ax.plot(
-                [mid_x, x_to],
-                [pk_cy, pk_cy],
-                color=FK_COLOR, linewidth=1.4,
-                linestyle="dashed", zorder=5, alpha=0.85
-            )
 
-            self._draw_crow_foot(ax, x_from, fk_cy, crow_dir, FK_COLOR)
-            self._draw_one_marker(ax, x_to, pk_cy, one_dir, FK_COLOR)
+            top = y - HEADER_H - ROW_PAD
+            for j, row in enumerate(box["rows"]):
+                cy = top - row["height"] / 2
+                ax.text(x + PAD, cy, row["prefix"], ha="left", va="center",
+                        fontsize=8.5, color=row["color"], zorder=4)
+                ax.text(x + PAD + 0.30, cy, row["name"], ha="left", va="center",
+                        fontsize=8.5, color=row["color"], zorder=4, parse_math=False)
+                ax.text(x + w - PAD, cy, row["type"], ha="right", va="center",
+                        fontsize=8, color=TEXT_MUTED, style="italic",
+                        zorder=4, parse_math=False)
+                top -= row["height"]
+                if j < len(box["rows"]) - 1:
+                    ax.plot([x + 0.08, x + w - 0.08], [top, top],
+                            color=BORDER, linewidth=0.5, zorder=3)
 
-        if box_meta:
-            all_x_min = min(v[0] for v in box_meta.values())
-            all_x_max = max(v[0] + v[2] for v in box_meta.values())
-            all_y_max = max(v[1] for v in box_meta.values())
-            all_y_min = min(v[1] - v[3] for v in box_meta.values())
+        for (a, b, from_col, to_col, side_a, side_b,
+             g_a, lane_a, g_b, lane_b, channel) in routes:
+            x_from = a["x"] + (a["width"] if side_a > 0 else 0)
+            x_to = b["x"] + (b["width"] if side_b > 0 else 0)
+            y_from = self._row_centre(a, from_col)
+            y_to = self._row_centre(b, to_col)
 
-            ax.set_xlim(all_x_min - 0.8, all_x_max + 0.8)
-            ax.set_ylim(all_y_min - 0.6, all_y_max + 0.6)
+            first = lane_x(g_a, lane_a)
+            points = [(x_from, y_from), (first, y_from)]
+            if channel:
+                row, lane = channel
+                across = channel_top[row] - 0.20 - (lane + 0.5) * LANE
+                second = lane_x(g_b, lane_b)
+                points += [(first, across), (second, across), (second, y_to)]
+            else:
+                points.append((first, y_to))
+            points.append((x_to, y_to))
 
-        self.figure.tight_layout()
+            ax.plot(*zip(*points), color=FK_COLOR, linewidth=1.4,
+                    linestyle="dashed", zorder=5, alpha=0.85)
+            self._draw_crow_foot(ax, x_from, y_from, side_a)
+            self._draw_one_marker(ax, x_to, y_to, side_b)
+
         self.canvas.draw()

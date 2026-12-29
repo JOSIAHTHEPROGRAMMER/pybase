@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget
 )
 
+from gui.widgets.fit_table import FitTable
 from query.importer import TYPES, key_problem
 
 PREVIEW_ROWS = 200
@@ -49,13 +50,14 @@ class ImportDialog(QDialog):
 
         # Row 0 holds the type pickers, then the editable data rows
         sample = data["rows"][:PREVIEW_ROWS]
-        grid = QTableWidget(len(sample) + 1, len(data["columns"]))
+        grid = FitTable(len(sample) + 1, len(data["columns"]))
         grid.setHorizontalHeaderLabels(data["columns"])
         grid.setVerticalHeaderLabels(
             ["type"] + [str(i + 1) for i in range(len(sample))])
         combos = []
         for c, suggested in enumerate(data["types"]):
             combo = QComboBox()
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
             grid.setCellWidget(0, c, combo)
             combos.append(combo)
             for r, row in enumerate(sample, start=1):
@@ -79,6 +81,7 @@ class ImportDialog(QDialog):
                     combo.setCurrentText(suggested)
                 combo.setEnabled(existing is None)
             key.setEnabled(existing is None)  # existing tables keep their keys
+            grid.fit_columns()
 
         target.currentTextChanged.connect(refresh)
         refresh(target.currentText())

@@ -109,6 +109,17 @@ class Database:
         if name not in self.tables:
             raise ValueError(f"Table '{name}' does not exist.")
 
+        children = sorted(
+            other.name for other in self.tables.values()
+            if other.name != name
+            and any(fk["ref_table"] == name for fk in other.foreign_keys)
+        )
+        if children:
+            raise ValueError(
+                f"Cannot drop table '{name}': referenced by {', '.join(children)}. "
+                "Drop those first."
+            )
+
         table = self.tables[name]
 
         # Remove row data file from disk
@@ -121,6 +132,40 @@ class Database:
 
         # Remove from in-memory registry
         del self.tables[name]
+
+    def repoint_keys(self, table_name: str, part: str, old: str, new: str):
+        """
+        Keep foreign keys pointing at a table or column after it is renamed.
+        part is "ref_table" or "ref_column".
+        """
+        for other in self.tables.values():
+            stale = [fk for fk in other.foreign_keys
+                     if fk["ref_table"] == table_name and fk[part] == old]
+            for fk in stale:
+                fk[part] = new
+            if stale:
+                other._persist_schema()
+
+    def check_drop_column(self, name: str, column: str):
+        """Raise if a foreign key points at this column."""
+        for child, fk in self.get_table(name)._referencing_keys(self):
+            if fk["ref_column"] == column:
+                raise ValueError(
+                    f"Cannot drop column '{column}': referenced by "
+                    f"'{child.name}.{fk['column']}'."
+                )
+
+    def check_truncate(self, name: str):
+        """Raise if emptying this table would leave rows pointing at nothing."""
+        table = self.get_table(name)
+        for child, fk in table._referencing_keys(self):
+            if child is table:
+                continue  # its own rows are emptied too
+            idx = child._build_column_index()[fk["column"]]
+            if any(row[idx] is not None for row in child.rows):
+                raise ValueError(
+                    f"Cannot truncate '{name}': rows in '{child.name}' still refer to it."
+                )
 
     def drop_database(self):
         """
@@ -309,6 +354,7 @@ class Database:
         table.rename(new_name)
         self.tables[new_name] = table
         del self.tables[old_name]
+        self.repoint_keys(old_name, "ref_table", old_name, new_name)
 
     def session(self):
         """

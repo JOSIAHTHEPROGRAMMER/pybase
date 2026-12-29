@@ -7,7 +7,7 @@
 ![GUI](https://img.shields.io/badge/GUI-PyQt6-41CD52?style=flat&logo=qt&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-Binary%20%2B%20JSON-orange?style=flat)
 
-PyBase is a minimal relational database engine built from scratch in Python, without any external libraries except PyQt6 and matplotlib for the GUI. It implements real database internals: custom variable length binary storage with tombstone deletes, B-Tree and hash indexing, schema persistence, a full constraint system, transactions with savepoints, a complete query system with joins and subqueries, DDL operations, views, user defined composite types, and stored procedures. The GUI also imports and exports JSON, CSV, Excel and Parquet data, and backs up and restores the whole database.
+PyBase is a minimal relational database engine built from scratch in Python, with the engine written in plain Python. The only external libraries are PyQt6 and matplotlib for the GUI, and openpyxl and pyarrow for Excel and Parquet import and export. It implements real database internals: custom variable length binary storage with tombstone deletes, B-Tree and hash indexing, schema persistence, a full constraint system, transactions with savepoints, a complete query system with joins and subqueries, DDL operations, views, user defined composite types, and stored procedures. The GUI also imports and exports JSON, CSV, Excel and Parquet data, and backs up and restores the whole database.
 
 ## Preview
 
@@ -25,7 +25,7 @@ Rows are stored with a one byte tombstone flag and a four byte length prefix, al
 
 **Constraints**
 
-`PRIMARY KEY` enforces UNIQUE + NOT NULL on single or composite columns. `UNIQUE`, `NOT NULL`, `DEFAULT`, and `CHECK` are all enforced on insert and update. `AUTO_INCREMENT` persists its counter to the schema so values are never reused after a restart, and the counter is never advanced on a failed insert. Foreign keys use `REFERENCES` syntax and are enforced on insert, update, and commit. `ON DELETE CASCADE` and `ON UPDATE CASCADE` are both supported. Exact duplicate rows are always rejected.
+`PRIMARY KEY` enforces UNIQUE + NOT NULL on single or composite columns. `UNIQUE`, `NOT NULL`, `DEFAULT`, and `CHECK` are all enforced on insert and update. `AUTO_INCREMENT` persists its counter to the schema so values are never reused after a restart, and the counter is never advanced on a failed insert. Foreign keys use `REFERENCES` syntax and are enforced on insert, update, and commit. `ON DELETE CASCADE` and `ON UPDATE CASCADE` are both supported. Without them, deleting or changing a value that other rows refer to is rejected, as is truncating or dropping a referenced table. Exact duplicate rows are always rejected.
 
 **User Defined Types and Procedures**
 
@@ -520,7 +520,7 @@ Deletes write the tombstone byte in place at the row's stored offset, which is a
 | `DEFAULT`               | Substituted when value is omitted or NULL, quoted values with embedded commas are parsed correctly     |
 | `CHECK`                 | Arbitrary comparison evaluated on insert and update                                                    |
 | `AUTO_INCREMENT`        | Counter persisted to schema, never reused after restart, never advanced on a failed insert             |
-| `FOREIGN KEY`           | Value must exist in referenced table, enforced on insert, update, and commit                           |
+| `FOREIGN KEY`           | Value must exist in referenced table, enforced on insert, update, delete, and commit                   |
 | `ON DELETE CASCADE`     | Child rows deleted automatically when parent is deleted                                                |
 | `ON UPDATE CASCADE`     | Child FK values updated automatically when parent PK changes                                           |
 | `JSON` validity         | Value must parse as well formed JSON                                                                   |

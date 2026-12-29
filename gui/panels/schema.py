@@ -259,6 +259,7 @@ class SchemaPanel(QWidget):
         ):
             return
         try:
+            self.db.check_truncate(table_name)
             self.db.get_table(table_name).truncate()
             self._notify_change()
         except Exception as e:

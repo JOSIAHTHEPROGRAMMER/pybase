@@ -553,6 +553,78 @@ class Table:
                     f"does not exist in '{ref_name}.{ref_col}'."
                 )
 
+    def _referencing_keys(self, db):
+        """Every (child_table, fk) whose foreign key points at this table."""
+        return [(child, fk) for child in db.tables.values()
+                for fk in child.foreign_keys if fk["ref_table"] == self.name]
+
+    def _check_delete_allowed(self, doomed_rows: list, db):
+        """
+        Raise, before anything is written, if deleting these rows would leave
+        another row pointing at nothing. Rows that ON DELETE CASCADE will
+        remove are followed, so a restriction further down is found too.
+        """
+        doomed = {self.name: {id(row): row for row in doomed_rows}}
+        queue = [(self, doomed_rows)]
+
+        while queue:
+            parent, rows = queue.pop()
+            for child, fk in parent._referencing_keys(db):
+                if fk.get("on_delete") != "CASCADE":
+                    continue
+                ref_idx = parent._build_column_index()[fk["ref_column"]]
+                fk_idx = child._build_column_index()[fk["column"]]
+                values = {row[ref_idx] for row in rows} - {None}
+                seen = doomed.setdefault(child.name, {})
+                found = [row for row in child.rows
+                         if row[fk_idx] in values and id(row) not in seen]
+                if found:
+                    seen.update((id(row), row) for row in found)
+                    queue.append((child, found))
+
+        for name, rows in doomed.items():
+            parent = db.tables[name]
+            for child, fk in parent._referencing_keys(db):
+                if fk.get("on_delete") == "CASCADE":
+                    continue
+                ref_idx = parent._build_column_index()[fk["ref_column"]]
+                fk_idx = child._build_column_index()[fk["column"]]
+                gone = {row[ref_idx] for row in rows.values()} - {None}
+                gone -= {row[ref_idx] for row in parent.rows if id(row) not in rows}
+                leaving = doomed.get(child.name, {})
+                for row in child.rows:
+                    if row[fk_idx] in gone and id(row) not in leaving:
+                        raise ValueError(
+                            f"Foreign key violation: cannot delete from '{name}': "
+                            f"'{child.name}.{fk['column']}' still refers to "
+                            f"{fk['ref_column']} {row[fk_idx]!r}."
+                        )
+
+    def _check_key_change_allowed(self, column: str, old_values: set, db, seen=None):
+        """
+        Raise if changing these key values would strand rows that have no
+        ON UPDATE CASCADE, here or further down a chain of cascades.
+        """
+        seen = set() if seen is None else seen
+        if (self.name, column) in seen:
+            return
+        seen.add((self.name, column))
+
+        for child, fk in self._referencing_keys(db):
+            if fk["ref_column"] != column:
+                continue
+            fk_idx = child._build_column_index()[fk["column"]]
+            used = {row[fk_idx] for row in child.rows} & old_values
+            if not used:
+                continue
+            if fk.get("on_update") != "CASCADE":
+                raise ValueError(
+                    f"Foreign key violation: cannot change '{self.name}.{column}': "
+                    f"'{child.name}.{fk['column']}' still refers to "
+                    f"{next(iter(used))!r}."
+                )
+            child._check_key_change_allowed(fk["column"], used, db, seen)
+
     def _apply_cascade_delete(self, deleted_rows: list, db):
         """
         After rows are deleted from this table, find all child tables
@@ -586,7 +658,7 @@ class Table:
                         "values": list(deleted_values)
                     }]
 
-                    child_table.delete(child_conditions, db=db)
+                    child_table.delete(child_conditions, db=db, checked=True)
 
     def _apply_cascade_update(self, old_rows: list, new_rows: list, db):
         """
@@ -1349,7 +1421,7 @@ class Table:
 
 
 
-    def delete(self, conditions: list, db=None):
+    def delete(self, conditions: list, db=None, checked: bool = False):
             """
             Delete all rows matching ALL conditions.
             Requires at least one WHERE condition.
@@ -1375,6 +1447,12 @@ class Table:
                         raise ValueError(
                             f"Column '{condition['column']}' does not exist."
                         )
+
+            # A cascade was already checked as a whole by the delete that began it
+            if db is not None and not checked:
+                matching = [row for row in self.rows
+                            if self._matches_conditions(row, conditions, column_index)]
+                self._check_delete_allowed(matching, db)
 
             surviving_rows    = []
             surviving_offsets = []
@@ -1556,6 +1634,7 @@ class Table:
         updated_count = 0
         updated_rows  = []
         old_rows      = []
+        new_rows      = []
 
         for row in self.rows:
             if self._matches_conditions(row, conditions, column_index):
@@ -1623,10 +1702,19 @@ class Table:
                 self._validate_foreign_keys(new_row, db)
 
                 old_rows.append(row)
+                new_rows.append(new_row)
                 updated_rows.append(new_row)
                 updated_count += 1
             else:
                 updated_rows.append(row)
+
+        if updated_count > 0 and db is not None:
+            for column in {fk["ref_column"] for _, fk in self._referencing_keys(db)}:
+                idx = column_index[column]
+                gone = ({row[idx] for row in old_rows} - {None}
+                        - {row[idx] for row in updated_rows})
+                if gone:
+                    self._check_key_change_allowed(column, gone, db)
 
         if updated_count > 0:
             self.pager.rewrite_all_rows(updated_rows)
@@ -1647,6 +1735,6 @@ class Table:
                 self.index_manager.rebuild_hash(col, self.rows, column_index[col])
 
             # Trigger CASCADE updates in child tables
-            self._apply_cascade_update(old_rows, updated_rows[:updated_count], db)
+            self._apply_cascade_update(old_rows, new_rows, db)
 
         return updated_count

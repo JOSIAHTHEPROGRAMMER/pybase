@@ -396,17 +396,20 @@ def execute_statement(command: str, db, on_result, confirm=None,
                 on_result([], [], f"Column '{col_a}' added to '{table_name}'.")
 
             elif action == "drop":
+                db.check_drop_column(table_name, col_a)
                 table.alter_drop_column(col_a)
                 on_schema_change()
                 on_result([], [], f"Column '{col_a}' dropped from '{table_name}'.")
 
             elif action == "rename":
                 table.alter_rename_column(col_a, col_b)
+                db.repoint_keys(table_name, "ref_column", col_a, col_b)
                 on_schema_change()
                 on_result([], [], f"Column '{col_a}' renamed to '{col_b}' in '{table_name}'.")
 
         elif cmd_upper.startswith("TRUNCATE"):
             table_name = parse_truncate(command)
+            db.check_truncate(table_name)
             db.get_table(table_name).truncate()
             on_schema_change()
             on_result([], [], f"Table '{table_name}' truncated.")

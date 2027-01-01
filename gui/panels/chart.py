@@ -125,7 +125,18 @@ class ChartPanel(QWidget):
         """
         self._columns = columns
         self._rows    = rows
-        self._render(columns, rows)
+        self._stale   = True
+        if self.isVisible():
+            self._draw_if_stale()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._draw_if_stale()
+
+    def _draw_if_stale(self):
+        if getattr(self, "_stale", False):
+            self._stale = False
+            self._render(self._columns, self._rows)
 
     def _classify_columns(self, columns, rows):
         """
@@ -198,6 +209,8 @@ class ChartPanel(QWidget):
 
         if not columns or not rows:
             return
+
+        rows = rows[:50] 
 
         str_cols, num_cols = self._classify_columns(columns, rows)
 

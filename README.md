@@ -11,7 +11,7 @@ PyBase is a minimal relational database engine built from scratch in Python, wit
 
 ## Preview
 
-<img width="1918" height="1012" alt="PyBase GUI" src="https://github.com/user-attachments/assets/7e0a8dfa-d84a-4d62-a828-9ac1ff241972" />
+<img width="1920" height="1057" alt="pybase" src="https://github.com/user-attachments/assets/8f410b27-c908-4f2e-a213-cab2c547f12c" />
 
 ## Features
 

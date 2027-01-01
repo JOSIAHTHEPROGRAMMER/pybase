@@ -1,12 +1,12 @@
 from PyQt6.QtWidgets import (
-    QPlainTextEdit, QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
+    QPlainTextEdit, QWidget, QVBoxLayout, QHBoxLayout, QTableView,
      QTabWidget, QPushButton, QFileDialog, QMessageBox
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import  QColor
 import csv
 
-from gui.widgets.fit_table import FitTable
+from gui.widgets.fit_table import FitView
+from gui.widgets.result_model import ResultModel
 from gui.widgets.font import get_mono_font
 from query.exporter import RESULT_KINDS, export_result
 BACKGROUND   = "#0f0f0f"
@@ -133,10 +133,14 @@ class ResultsPanel(QWidget):
         toolbar.addWidget(self.export_btn)
         layout.addLayout(toolbar)
 
-        self.table = FitTable()
+        self.table = FitView()
+        self.model = ResultModel(self)
+        self.table.setModel(self.model)
+        # Size columns from a sample of rows instead of measuring them all
+        self.table.horizontalHeader().setResizeContentsPrecision(100)
         self.table.setFont(get_mono_font(11))
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(True)
 
@@ -155,7 +159,7 @@ class ResultsPanel(QWidget):
         """)
 
         self.table.setStyleSheet(f"""
-            QTableWidget {{
+            QTableView {{
                 background-color: {PANEL};
                 alternate-background-color: {ROW_ALT};
                 color: {TEXT_PRIMARY};
@@ -173,16 +177,16 @@ class ResultsPanel(QWidget):
                 font-size: 11px;
                 font-weight: 600;
             }}
-            QTableWidget::item {{
+            QTableView::item {{
                 padding: 6px 12px;
                 color: {TEXT_PRIMARY};
                 border-bottom: 1px solid {BORDER};
             }}
-            QTableWidget::item:selected {{
+            QTableView::item:selected {{
                 background-color: {ROW_SELECTED};
                 color: {ACCENT};
             }}
-            QTableWidget::item:alternate {{
+            QTableView::item:alternate {{
                 background-color: {ROW_ALT};
                 color: {TEXT_PRIMARY};
             }}
@@ -253,35 +257,13 @@ class ResultsPanel(QWidget):
                 }}
             """)
 
-        self.table.clear()
-        self.table.setRowCount(0)
-        self.table.setColumnCount(0)
-
         self._last_columns = columns
         self._last_rows = rows
         self.export_btn.setEnabled(bool(columns) and bool(rows))
 
         self.chart_panel.update_chart(columns, rows)
 
-        if not columns or not rows:
-            return
-
-        self.table.setColumnCount(len(columns))
-        self.table.setHorizontalHeaderLabels(columns)
-        self.table.setRowCount(len(rows))
-
-        for row_idx, row in enumerate(rows):
-            self.table.setVerticalHeaderItem(
-                row_idx, QTableWidgetItem(str(row_idx + 1))
-            )
-            for col_idx, value in enumerate(row):
-                item = QTableWidgetItem(str(value))
-                item.setForeground(QColor(TEXT_PRIMARY))
-                item.setTextAlignment(
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
-                )
-                self.table.setItem(row_idx, col_idx, item)
-
+        self.model.set_result(columns, rows)
         self.table.fit_columns()
 
 

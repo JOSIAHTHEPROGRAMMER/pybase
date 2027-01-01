@@ -236,9 +236,9 @@ def test_results_panel_display_populates_table(qtbot):
 
     panel.display(["id", "name"], [[1, "Alice"], [2, "Bob"]], "2 row(s) returned.")
 
-    print(f"\n  row count: {panel.table.rowCount()}, col count: {panel.table.columnCount()}")
-    assert panel.table.rowCount() == 2
-    assert panel.table.columnCount() == 2
+    print(f"\n  row count: {panel.table.model().rowCount()}, col count: {panel.table.model().columnCount()}")
+    assert panel.table.model().rowCount() == 2
+    assert panel.table.model().columnCount() == 2
 
 
 def test_results_panel_export_button_disabled_when_empty(qtbot):
@@ -323,8 +323,8 @@ def test_main_window_table_click_fills_editor_and_runs(qtbot):
     assert window.editor_panel.editor.toPlainText() == "SELECT * FROM users;"
 
     window.editor_panel._run_query()
-    print(f"  results table row count: {window.results_panel.table.rowCount()}")
-    assert window.results_panel.table.rowCount() == 1
+    print(f"  results table row count: {window.results_panel.table.model().rowCount()}")
+    assert window.results_panel.table.model().rowCount() == 1
 
 
 def test_main_window_explain_opens_dialog(qtbot):

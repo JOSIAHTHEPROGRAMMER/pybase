@@ -354,13 +354,14 @@ class Table:
         """
         return self.auto_increment["next_value"]
 
-    def _advance_auto_increment(self):
+    def _advance_auto_increment(self, value: int):
         """
-        Consume the current AUTO_INCREMENT value and persist the counter.
-        Only called after a row has passed all validation and is about to be inserted.
+        Move the counter past a stored value, whether it was generated or
+        typed in. It never moves backwards, so values are not reused.
         """
-        self.auto_increment["next_value"] += 1
-        self._persist_schema()
+        if value >= self.auto_increment["next_value"]:
+            self.auto_increment["next_value"] = value + 1
+            self._persist_schema()
 
 
     def add_foreign_key(self, column_name: str, ref_table: str,
@@ -1040,7 +1041,6 @@ class Table:
         """
 
         column_index = self._build_column_index()
-        used_auto_increment = False
  
         # AUTO_INCREMENT: inject next value if PK column is omitted
         if self.auto_increment is not None:
@@ -1050,12 +1050,10 @@ class Table:
             if len(row) == len(self.columns) - 1:
                 next_val = self._peek_next_auto_increment()
                 row = list(row[:ai_idx]) + [next_val] + list(row[ai_idx:])
-                used_auto_increment = True
             elif len(row) == len(self.columns) and row[ai_idx] is None:
                 next_val = self._peek_next_auto_increment()
                 row = list(row)
                 row[ai_idx] = next_val
-                used_auto_increment = True
  
         # Apply DEFAULT values for columns that are None and have a default
         row = list(row)
@@ -1158,8 +1156,8 @@ class Table:
         self._validate_check_constraints(row)
         self._validate_foreign_keys(row, db)
 
-        if used_auto_increment:
-            self._advance_auto_increment()
+        if self.auto_increment is not None:
+            self._advance_auto_increment(row[column_index[self.auto_increment["column"]]])
  
         
         page_num, slot_offset = self.pager.append_row(row)
@@ -1721,6 +1719,9 @@ class Table:
             _, self.row_offsets = self.pager.load_all_rows()
 
             self.rows = updated_rows
+            if self.auto_increment is not None:
+                idx = column_index[self.auto_increment["column"]]
+                self._advance_auto_increment(max(row[idx] for row in new_rows))
 
             for col in self.index_manager.indexes:
                 if isinstance(col, str):
